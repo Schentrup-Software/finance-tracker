@@ -231,7 +231,7 @@ export function VendorsView({ month }: { month: string }) {
 
       <VendorForm open={editing !== null} vendor={editing === "new" ? null : editing} vendors={vendors} envelopes={envelopes}
         onClose={() => setEditing(null)} onSaved={reload} />
-      <LearnVendor item={learning} vendors={vendors} onClose={() => setLearning(null)} onSaved={reload} />
+      <LearnVendor item={learning} vendors={vendors} envelopes={envelopes} onClose={() => setLearning(null)} onSaved={reload} />
     </section>
   );
 }
@@ -276,19 +276,27 @@ function RecurringRow({ v, state, onOpen }: { v: Vendor; state: RecurringState; 
 const NEW = "__new__";
 
 /** Ties a statement value to a vendor (new or existing) and matches every payment with it. */
-export function LearnVendor({ item, vendors, onClose, onSaved }: {
-  item: UnmatchedStatement | null; vendors: Vendor[]; onClose: () => void; onSaved: () => void;
+export function LearnVendor({ item, vendors, envelopes, onClose, onSaved }: {
+  item: UnmatchedStatement | null; vendors: Vendor[]; envelopes: Envelope[]; onClose: () => void; onSaved: () => void;
 }) {
   const [pattern, setPattern] = useState("");
   const [vendor, setVendor] = useState(NEW);
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState("");
   const [tax, setTax] = useState<TaxCategory | "">("");
+  const [envelope, setEnvelope] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // An existing vendor brings its usual envelope along; it can be changed here.
+  function pickVendor(id: string) {
+    setVendor(id);
+    setEnvelope(id === NEW ? "" : vendors.find((v) => v.id === id)?.default_envelope ?? "");
+  }
+
   useEffect(() => {
     if (!item) return;
+    setEnvelope("");
     setPattern(item.pattern);
     setVendor(NEW);
     setName(suggestVendorName(item.example));
@@ -307,10 +315,10 @@ export function LearnVendor({ item, vendors, onClose, onSaved }: {
       let id = vendor;
       if (vendor === NEW) {
         if (!name.trim()) throw new Error("Give the vendor a name.");
-        id = (await createVendor({ name: name.trim(), emoji: emoji.trim(), matches: [p], tax_category: tax })).id;
+        id = (await createVendor({ name: name.trim(), emoji: emoji.trim(), matches: [p], tax_category: tax, default_envelope: envelope })).id;
       } else {
         const v = vendors.find((x) => x.id === vendor)!;
-        await updateVendor(v.id, { matches: [...new Set([...(v.matches ?? []), p])] });
+        await updateVendor(v.id, { matches: [...new Set([...(v.matches ?? []), p])], default_envelope: envelope });
       }
       await backfillVendor(id);
       onSaved();
@@ -329,7 +337,7 @@ export function LearnVendor({ item, vendors, onClose, onSaved }: {
           <p className="rounded-2xl bg-white/70 px-4 py-3 font-mono text-sm font-bold">{item.example}</p>
           <TextInput label="Statement text starts with" value={pattern} onChange={(e) => setPattern(e.target.value)}
             hint="Reference numbers and dates at the end are left off, so every month's payment matches." />
-          <Select label="This is" value={vendor} onChange={(e) => setVendor(e.target.value)}
+          <Select label="This is" value={vendor} onChange={(e) => pickVendor(e.target.value)}
             options={[{ value: NEW, label: "+ A new vendor" }, ...vendors.filter((v) => !v.archived).map((v) => ({ value: v.id, label: vendorLabel(v) }))]} />
           {vendor === NEW && (
             <>
@@ -341,6 +349,10 @@ export function LearnVendor({ item, vendors, onClose, onSaved }: {
                 options={[{ value: "", label: "Not deductible" }, ...TAX_CATEGORIES.map((c) => ({ value: c, label: `${TAX_CATEGORY_EMOJI[c]} ${TAX_CATEGORY_LABELS[c]}` }))]} />
             </>
           )}
+          <Select label="Usual envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)}
+            hint={envelope ? "These payments, and later ones, go here when they have no envelope." : undefined}
+            options={[{ value: "", label: "None" }, ...envelopes.filter((e) => !e.archived || e.id === envelope)
+              .map((e) => ({ value: e.id, label: `${e.emoji ? e.emoji + " " : ""}${e.name}` }))]} />
           <ErrorNote message={error} />
           <FormActions saving={busy} color="butter" submitLabel={`Match ${item.count} payment${item.count === 1 ? "" : "s"}`} />
         </form>
