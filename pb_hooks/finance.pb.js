@@ -206,16 +206,18 @@ onRecordCreate((e) => {
 onRecordUpdate((e) => {
   const before = e.record.original();
   const unlocked = before.getBool("vendor_locked") && !e.record.getBool("vendor_locked");
-  if (unlocked || before.getString("payee") !== e.record.getString("payee")) {
+  const changed = before.getString("payee") !== e.record.getString("payee") || before.getString("vendor") !== e.record.getString("vendor");
+  if (unlocked || changed) {
     require(`${__hooks}/finance/lib.js`).applyVendor(e.app, e.record, false);
   }
   e.next();
 }, "transactions");
 
-// POST /api/vendors/{id}/backfill: link earlier transactions with no vendor that fit this vendor.
+// POST /api/vendors/{id}/backfill: link earlier transactions with no vendor that fit this vendor,
+// and put the vendor's spending with no envelope into its usual envelope.
 routerAdd("POST", "/api/vendors/{id}/backfill", (e) => {
   const lib = require(`${__hooks}/finance/lib.js`);
-  return e.json(200, { matched: lib.backfillVendor(e.app, lib.householdOf(e.auth), e.request.pathValue("id")) });
+  return e.json(200, lib.backfillVendor(e.app, lib.householdOf(e.auth), e.request.pathValue("id")));
 }, $apis.requireAuth("users"));
 
 // POST /api/vendors/{id}/merge  { "into": "<vendor id>" }

@@ -431,7 +431,11 @@ statement values that belong to it in `matches`.
 - When a transaction is created, or its `payee` changes, the server links it to the vendor
   whose pattern it starts with (case and extra spaces don't matter, the longest pattern wins,
   and a pattern must end at a word boundary: `AMAZON` matches `AMAZON.COM*2K4` but not
-  `AMAZONIA`). Spending with no envelope goes into the vendor's `default_envelope`.
+  `AMAZONIA`).
+- Spending (`kind: "expense"`, no `earner`) saved with no envelope goes into its vendor's
+  `default_envelope`, however the vendor was set: matched, picked by hand (`vendor_locked`) or
+  named by a sync (`vendor_external_id`). This happens when the transaction is created and when
+  its vendor changes; an envelope you send always wins, and clearing it later sticks.
 - A transaction with `vendor_locked: true` keeps the vendor it has.
 - Patterns are usually the statement text with trailing words that contain digits removed,
   so `PAYPAL *STMARYSCHURCH 402-555-0100` and next month's `… 402-555-0177` both read
@@ -439,7 +443,7 @@ statement values that belong to it in `matches`.
 
 | Method | Path | Body | |
 | --- | --- | --- | --- |
-| `POST` | `/api/vendors/{id}/backfill` | | Links the household's transactions with no vendor (and not locked) that fit this vendor. `{ "matched": 3 }` |
+| `POST` | `/api/vendors/{id}/backfill` | | Links the household's transactions with no vendor (and not locked) that fit this vendor, then puts the vendor's spending with no envelope into its `default_envelope`. `{ "matched": 3, "filled": 2 }` |
 | `POST` | `/api/vendors/{id}/merge` | `{ "into": "<vendor id>" }` | Moves the vendor's transactions, documents and patterns into another vendor, then deletes it. `{ "moved": 12 }` |
 | `GET` | `/api/vendors/unmatched` | | Statement values with no vendor yet, grouped by pattern, most frequent first: `{ "items": [ { "pattern", "count", "total", "last_date", "example" } ] }`. Paychecks and income to the budget are left out |
 
@@ -592,7 +596,7 @@ Envelope cash left = allocation (+ carried, for rollover envelopes) − the mont
 | `emoji` | text | |
 | `color` | same values as envelopes | |
 | `matches` | JSON array of text | Statement values that belong to this vendor, e.g. `["PAYPAL *STMARYSCHURCH"]` |
-| `default_envelope` | relation → envelopes | New spending with no envelope goes here |
+| `default_envelope` | relation → envelopes | The vendor's spending with no envelope goes here (see above) |
 | `recurring` | `weekly` `biweekly` `monthly` `quarterly` `annual` or empty | |
 | `expected_amount` | number ≥ 0 | Usual amount of a recurring payment |
 | `expected_day` | number 0–31 | Usual day of the month |
