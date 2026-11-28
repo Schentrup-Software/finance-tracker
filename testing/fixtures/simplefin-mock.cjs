@@ -6,6 +6,8 @@
 // Its accounts: a checking account (a paycheck, groceries, and the payment to the card),
 // a Visa (spending and that payment), savings and a mortgage. Dates are relative to today.
 // GET /requests lists the /accounts queries it was sent, for checking the start date.
+// Pending transactions are sent only with pending=1, as the Bridge does. POST /settle posts the
+// pending coffee under a new id with a tip added ($5.00 becomes $6.25), as many banks do.
 
 const http = require("node:http");
 
@@ -14,6 +16,7 @@ const USER = "demo";
 const PASS = "s3cret";
 const claimed = new Set();
 const requests = [];
+let settled = false;
 
 const DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -31,7 +34,9 @@ function accounts() {
           { id: "T-PAY", posted: ago(6), amount: "2104.33", description: "ACME CORP PAYROLL", payee: "Acme Corp" },
           { id: "T-PUB", posted: ago(4), amount: "-87.12", description: "PUBLIX #1234", payee: "Publix" },
           { id: "T-CARDPAY", posted: ago(3), amount: "-400.00", description: "VISA ONLINE PAYMENT", payee: "Visa Payment" },
-          { id: "T-PENDING", posted: 0, amount: "-5.00", description: "PENDING COFFEE", pending: true },
+          settled
+            ? { id: "T-COFFEE", posted: ago(0), transacted_at: ago(1), amount: "-6.25", description: "BEAN THERE COFFEE 0042", payee: "Bean There Coffee" }
+            : { id: "T-PENDING", posted: 0, transacted_at: ago(1), amount: "-5.00", description: "BEAN THERE COFFEE", payee: "Bean There Coffee", pending: true },
         ],
       },
       {
@@ -75,9 +80,16 @@ http.createServer((req, res) => {
     requests.push(Object.fromEntries(url.searchParams));
     const body = accounts();
     if (url.searchParams.get("balances-only") === "1") for (const a of body.accounts) delete a.transactions;
+    if (url.searchParams.get("pending") !== "1") {
+      for (const a of body.accounts) if (a.transactions) a.transactions = a.transactions.filter((t) => !t.pending);
+    }
     return send(res, 200, body);
   }
   if (url.pathname === "/requests") return send(res, 200, requests);
+  if (req.method === "POST" && url.pathname === "/settle") {
+    settled = true;
+    return send(res, 200, { ok: true });
+  }
   if (url.pathname === "/token") {
     // A fresh setup token, for tests.
     return send(res, 200, Buffer.from(`http://localhost:${PORT}/claim/${Math.random().toString(36).slice(2)}`).toString("base64"), "text/plain");

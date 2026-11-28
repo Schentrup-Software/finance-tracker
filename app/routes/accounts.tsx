@@ -251,6 +251,7 @@ function ConnectionCard({ connection, accounts, assets, debts, minute, onChange 
   function describe(r: SimplefinPull) {
     const parts = [`${r.transactions} new transaction${r.transactions === 1 ? "" : "s"}`];
     if (r.payments) parts.push(`${r.payments} card payment${r.payments === 1 ? "" : "s"}`);
+    if (r.settled) parts.push(`${r.settled} pending transaction${r.settled === 1 ? "" : "s"} posted`);
     return `Pulled ${r.accounts} account${r.accounts === 1 ? "" : "s"}: ${parts.join(" and ")}.`;
   }
 

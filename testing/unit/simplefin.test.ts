@@ -101,12 +101,13 @@ describe("reading an answer", () => {
     expect(sf.answerErrors({})).toEqual([]);
   });
 
-  it("flattens accounts and leaves out pending transactions", () => {
-    const [a, b] = sf.readAccounts(body);
+  it("flattens accounts, keeping pending transactions marked as pending", () => {
+    const [a, b] = sf.readAccounts(body, 1795867200);
     expect(a).toMatchObject({ id: "A1", name: "Checking", org: "Sunshine Bank", balance: 100.24, balance_date: "2026-11-28" });
-    expect(a.transactions.map((t: any) => [t.id, t.date, t.amount, t.payee])).toEqual([
-      ["T1", "2026-11-26", -12.5, "Publix"],
-      ["T3", "2026-11-25", 20, "VENMO"], // the day it happened, not the day it posted
+    expect(a.transactions.map((t: any) => [t.id, t.date, t.amount, t.payee, t.pending])).toEqual([
+      ["T1", "2026-11-26", -12.5, "Publix", false],
+      ["T2", "2026-11-28", -3, "pending", true], // no day from the bank: today
+      ["T3", "2026-11-25", 20, "VENMO", false], // the day it happened, not the day it posted
     ]);
     expect(b).toMatchObject({ org: "Old Bank", balance: -5, transactions: [] });
   });
@@ -166,6 +167,25 @@ describe("what a pull adds", () => {
     const plan = sf.planPull([late, card], () => false);
     expect(plan.payments[0].from_external_id).toBe("");
     expect(plan.transactions.some((t: any) => t.external_id === "sfin-CHK-visa")).toBe(true);
+  });
+
+  it("brings in pending spending, but a card payment only once it posts", () => {
+    const pendingChk = { ...checking, transactions: [
+      { id: "cafe", date: "2026-11-27", amount: -5, payee: "Bean There", description: "", memo: "", pending: true },
+      { id: "visa", date: "2026-11-24", amount: -400, payee: "Visa Payment", description: "VISA ONLINE PAYMENT", memo: "", pending: true },
+    ] };
+    const pendingCard = { ...card, transactions: [
+      { id: "thanks", date: "2026-11-25", amount: 400, payee: "Payment Thank You", description: "PAYMENT THANK YOU", memo: "", pending: true },
+    ] };
+    const plan = sf.planPull([pendingChk, pendingCard], () => false);
+    expect(plan.transactions.map((t: any) => [t.external_id, t.kind, t.amount, t.pending])).toEqual([
+      ["sfin-CHK-cafe", "expense", 5, true],
+      ["sfin-CHK-visa", "expense", 400, true],
+    ]);
+    expect(plan.payments).toEqual([]);
+    // A posted payment isn't paired with a withdrawal that's still pending.
+    const posted = sf.planPull([pendingChk, card], () => false);
+    expect(posted.payments[0].from_external_id).toBe("");
   });
 
   it("knows paychecks from an employer by name", () => {
@@ -264,5 +284,51 @@ describe("matching an imported account to SimpleFIN", () => {
   it("ignores a link to something that is gone", () => {
     expect(adoptSimplefin(bank({ name: "Visa", balance: -5, debt: "gone" }), assets, debts))
       .toEqual({ kind: "credit_card", asset: null, debt: null });
+  });
+});
+
+describe("pending transactions that post", () => {
+  const pending = (key: string, date: string, amount: number, payee: string, account = "CHK") => ({ key, account, date, amount, payee });
+
+  it("matches a posted transaction with a new id to its pending one, tip and all", () => {
+    expect(sf.matchPending(
+      [pending("p1", "2026-11-20", -40, "SQ *BEAN THERE COFFEE")],
+      [pending("t1", "2026-11-22", -48.5, "BEAN THERE COFFEE 0042"), pending("t2", "2026-11-22", -40, "PUBLIX #1234")],
+    )).toEqual([{ pending: "p1", posted: "t1" }]);
+  });
+
+  it("matches the same amount without the same place, but only within a few days", () => {
+    expect(sf.matchPending([pending("p1", "2026-11-20", -12.34, "POS 4471")], [pending("t1", "2026-11-23", -12.34, "WALGREENS")]))
+      .toEqual([{ pending: "p1", posted: "t1" }]);
+    expect(sf.matchPending([pending("p1", "2026-11-10", -12.34, "POS 4471")], [pending("t1", "2026-11-18", -12.34, "WALGREENS")]))
+      .toEqual([]);
+  });
+
+  it("needs the same account, direction and a posting day not long after", () => {
+    expect(sf.matchPending([pending("p1", "2026-11-20", -10, "Shell")], [pending("t1", "2026-11-21", -10, "Shell", "VISA")])).toEqual([]);
+    expect(sf.matchPending([pending("p1", "2026-11-20", -10, "Shell")], [pending("t1", "2026-11-21", 10, "Shell")])).toEqual([]);
+    expect(sf.matchPending([pending("p1", "2026-11-20", -10, "Shell")], [pending("t1", "2026-11-18", -10, "Shell")])).toEqual([]);
+    expect(sf.matchPending([pending("p1", "2026-11-01", -10, "Shell")], [pending("t1", "2026-11-20", -10, "Shell")])).toEqual([]);
+  });
+
+  it("pairs two holds at the same place by amount, then by day", () => {
+    const out = sf.matchPending(
+      [pending("gas1", "2026-11-20", -1, "SHELL OIL 1111"), pending("gas2", "2026-11-21", -45.5, "SHELL OIL 2222")],
+      [pending("t2", "2026-11-22", -45.5, "SHELL OIL 57442"), pending("t1", "2026-11-21", -38.12, "SHELL OIL 57442")],
+    );
+    expect(out).toEqual(expect.arrayContaining([{ pending: "gas2", posted: "t2" }, { pending: "gas1", posted: "t1" }]));
+    expect(out).toHaveLength(2);
+  });
+
+  it("tells places apart by their words, not store numbers", () => {
+    expect(sf.samePayee("SHELL OIL 1234", "Shell Oil 57442")).toBe(true);
+    expect(sf.samePayee("DEBIT PURCHASE TARGET T-1234", "TARGET 00012")).toBe(true);
+    expect(sf.samePayee("SHELL OIL", "PUBLIX")).toBe(false);
+    expect(sf.samePayee("", "PUBLIX")).toBe(false);
+  });
+
+  it("lets a dropped hold go after a few days", () => {
+    expect(sf.pendingDropped("2026-11-26", "2026-11-28")).toBe(false);
+    expect(sf.pendingDropped("2026-11-24", "2026-11-28")).toBe(true);
   });
 });

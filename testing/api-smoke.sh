@@ -414,14 +414,21 @@ j -H "$A" -X PATCH "$B/api/collections/simplefin_accounts/records/$SF_CHK" -d "{
 j -H "$A" -X PATCH "$B/api/collections/simplefin_accounts/records/$SF_VISA" -d "{\"use\":\"spending\",\"debt\":\"$SVISA\",\"sync_from\":\"$FROM\"}" > /dev/null
 j -H "$A" -X PATCH "$B/api/collections/simplefin_accounts/records/$SF_MTG" -d "{\"use\":\"balance\",\"debt\":\"$MTG\"}" > /dev/null
 j -H "$A" -X PATCH "$B/api/collections/simplefin_accounts/records/$SF_SAV" -d '{"use":"ignore"}' > /dev/null
-check "a pull brings in posted transactions and the card payment" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["transactions"], d["payments"])')" "4 1"
+check "a pull brings in posted and pending transactions and the card payment" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["transactions"], d["payments"])')" "5 1"
 check "pulling again adds nothing" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["transactions"], d["payments"])')" "0 0"
 check "the card payment came from checking, so it isn't spending too" "$(j -H "$A" "$B/api/collections/debt_payments/records?filter=(debt='$SVISA')" | python3 -c 'import sys,json; print([(p["amount"], p["from_asset"] == sys.argv[1]) for p in json.load(sys.stdin)["items"]])' "$CHK")" "[(400, True)]"
 check "the paycheck is matched to its earner by employer" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK'%26%26kind='income')" | python3 -c 'import sys,json; print([(t["amount"], bool(t["earner"]), t["paystub_status"]) for t in json.load(sys.stdin)["items"]])')" "[(2104.33, True, 'needs_paystub')]"
-check "checking spending lands in checking" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK'%26%26kind='expense')" | python3 -c 'import sys,json; print([t["payee"] for t in json.load(sys.stdin)["items"]])')" "['Publix']"
+check "checking spending lands in checking" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK'%26%26kind='expense')" | python3 -c 'import sys,json; print(sorted((t["payee"], t["pending"]) for t in json.load(sys.stdin)["items"]))')" "[('Bean There Coffee', True), ('Publix', False)]"
 check "the card's balance is what the bank says" "$(j -H "$A" "$B/api/collections/debts/records/$SVISA" | field '["balance"]')" "612.4"
 check "the mortgage's balance is what the bank says" "$(j -H "$A" "$B/api/collections/debts/records/$MTG" | field '["balance"]')" "245000"
 check "checking's value is what the bank says" "$(j -H "$A" "$B/api/collections/assets/records/$CHK" | field '["value"]')" "2450.1"
+COFFEE=$(curl -s -G -H "$A" "$B/api/collections/transactions/records" --data-urlencode "filter=pending=true && account_asset='$CHK'" | field '["items"][0]["id"]')
+j -H "$A" -X PATCH "$B/api/collections/transactions/records/$COFFEE" -d "{\"envelope\":\"$XMAS\"}" > /dev/null
+check "a pending transaction comes out of its envelope" "$(j -H "$A" "$B/api/collections/transactions/records/$COFFEE" | python3 -c 'import sys,json; t=json.load(sys.stdin); print(t["amount"], t["pending"], t["envelope"] == sys.argv[1])' "$XMAS")" "5 True True"
+curl -s -X POST "$SF/settle" > /dev/null
+check "when it posts under a new id, it's settled, not added again" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["transactions"], d["settled"])')" "0 1"
+check "and the same transaction takes the posted amount (the tip) and keeps its envelope" "$(j -H "$A" "$B/api/collections/transactions/records/$COFFEE" | python3 -c 'import sys,json; t=json.load(sys.stdin); print(t["amount"], t["pending"], t["envelope"] == sys.argv[1], t["external_id"].endswith("-T-COFFEE"))' "$XMAS")" "6.25 False True True"
+check "pulling after it posted adds nothing" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["transactions"], d["settled"])')" "0 0"
 check "the next pull starts a few days before the last" "$(curl -s "$SF/requests" | python3 -c 'import sys,json,time; r=[q for q in json.load(sys.stdin) if "start-date" in q][-1]; print(round((time.time()-int(r["start-date"]))/86400) in (5,6))')" "True"
 check "the hourly check's minute is off the top of the hour" "$(j -H "$A" "$B/api/simplefin" | python3 -c 'import sys,json; m=json.load(sys.stdin)["minute"]; print(4 <= m <= 56 and abs(m-30) > 3)')" "True"
 # Onboarding: a connection made in step 1 holds its transactions until setup is finished.
@@ -435,7 +442,7 @@ j -H "$H" -X PATCH "$B/api/collections/simplefin_accounts/records/$(hacct 'Every
 check "a held connection pulls no transactions" "$(j -H "$H" -X POST "$B/api/simplefin/$HCONN/sync" | field '["transactions"]')" "0"
 check "but it still keeps balances current" "$(j -H "$H" "$B/api/collections/assets/records/$HCHK" | field '["value"]')" "2450.1"
 MONTH_START="$(date -u -d '-10 days' +%Y-%m-%d)"
-check "finishing setup without an import starts from the day chosen" "$(j -H "$H" -X POST "$B/api/simplefin/finish" -d "{\"from\":\"$MONTH_START\"}" | field '["transactions"]')" "3"
+check "finishing setup without an import starts from the day chosen" "$(j -H "$H" -X POST "$B/api/simplefin/finish" -d "{\"from\":\"$MONTH_START\"}" | field '["transactions"]')" "4"
 check "and moves the account's start back to it" "$(j -H "$H" "$B/api/collections/simplefin_accounts/records/$(hacct 'Everyday Checking')" | field '["sync_from"]')" "$MONTH_START 12:00:00.000Z"
 check "the connection no longer holds" "$(j -H "$H" "$B/api/collections/simplefin_connections/records/$HCONN" | field '["hold"]')" "False"
 check "finishing again does nothing" "$(j -H "$H" -X POST "$B/api/simplefin/finish" | field '["transactions"]')" "0"
@@ -449,7 +456,7 @@ j -H "$I" -X PATCH "$B/api/collections/simplefin_accounts/records/$IACCT" -d "{\
 j -H "$I" -X POST "$B/api/simplefin/finish" -d "{\"from\":\"$MONTH_START\"}" > /dev/null
 check "an import's start day isn't moved back" "$(j -H "$I" "$B/api/collections/simplefin_accounts/records/$IACCT" | field '["sync_from"]')" "$TODAY 12:00:00.000Z"
 check "disconnecting" "$(j -H "$A" -X DELETE "$B/api/simplefin/$CONN" | field '["ok"]')" "True"
-check "what it brought in stays" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK')" | field '["totalItems"]')" "2"
+check "what it brought in stays" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK')" | field '["totalItems"]')" "3"
 check "its account list goes" "$(j -H "$A" "$B/api/collections/simplefin_accounts/records" | field '["totalItems"]')" "0"
 
 echo
