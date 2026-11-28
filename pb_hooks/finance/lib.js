@@ -1165,15 +1165,33 @@ function loadVendors(app, ownerId) {
 /**
  * Links a transaction that is about to be saved to its vendor, unless someone
  * picked the vendor by hand (vendor_locked). Spending with no envelope goes into
- * the vendor's usual envelope. Runs before the save, so no hooks run twice.
+ * the vendor's usual envelope, however the vendor was set (matched, picked by hand
+ * or named by a sync), when the transaction is new or its vendor just changed.
+ * Runs before the save, so no hooks run twice.
  */
 function applyVendor(app, record, isNew) {
-  if (record.getBool("vendor_locked")) return;
-  const payee = record.getString("payee");
-  const vendor = payee ? matcher().matchVendor(payee, loadVendors(app, record.get("owner"))) : null;
-  record.set("vendor", vendor ? vendor.id : "");
-  if (isNew && vendor && vendor.default_envelope && record.get("kind") === "expense" && !record.get("envelope") && !record.get("earner")) {
-    record.set("envelope", vendor.default_envelope);
+  if (!record.getBool("vendor_locked")) {
+    const payee = record.getString("payee");
+    const vendor = payee ? matcher().matchVendor(payee, loadVendors(app, record.get("owner"))) : null;
+    record.set("vendor", vendor ? vendor.id : "");
+  }
+  const vendorId = record.getString("vendor");
+  if (!vendorId || record.get("kind") !== "expense" || record.get("envelope") || record.get("earner")) return;
+  if (!isNew && record.original().getString("vendor") === vendorId) return;
+  const envelope = usualEnvelope(app, record.get("owner"), vendorId);
+  if (envelope) record.set("envelope", envelope);
+}
+
+/** The vendor's usual envelope, if the vendor and that envelope belong to the household. */
+function usualEnvelope(app, ownerId, vendorId) {
+  try {
+    const v = app.findRecordById("vendors", vendorId);
+    const id = v.getString("default_envelope");
+    if (v.get("owner") !== ownerId || !id) return "";
+    const env = app.findRecordById("envelopes", id);
+    return env.get("owner") === ownerId ? id : "";
+  } catch (_) {
+    return "";
   }
 }
 
@@ -1187,7 +1205,9 @@ function findVendor(app, ownerId, id) {
 
 /**
  * Links the household's transactions that have no vendor yet (and weren't set by
- * hand) to this vendor where its patterns fit. Returns how many were linked.
+ * hand) to this vendor where its patterns fit, then puts the vendor's spending
+ * that has no envelope into its usual envelope. Returns how many were linked
+ * (matched) and how many got an envelope (filled).
  */
 function backfillVendor(app, ownerId, vendorId) {
   const vendor = findVendor(app, ownerId, vendorId);
@@ -1203,7 +1223,15 @@ function backfillVendor(app, ownerId, vendorId) {
     app.db().newQuery("UPDATE transactions SET vendor = {:v} WHERE id = {:id}").bind({ v: vendor.id, id: r.id }).execute();
     matched++;
   }
-  return matched;
+  // The vendor's spending that has no envelope yet goes into its usual envelope.
+  let filled = 0;
+  const envelope = usualEnvelope(app, ownerId, vendor.id);
+  if (envelope) {
+    filled = app.db().newQuery(
+      "UPDATE transactions SET envelope = {:e} WHERE owner = {:o} AND vendor = {:v} AND kind = 'expense' AND envelope = '' AND earner = ''",
+    ).bind({ e: envelope, o: ownerId, v: vendor.id }).execute().rowsAffected();
+  }
+  return { matched, filled };
 }
 
 /**

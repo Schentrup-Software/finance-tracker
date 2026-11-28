@@ -414,7 +414,7 @@ export function VendorForm({ open, vendor, vendors, envelopes, onClose, onSaved 
     };
     try {
       const saved = vendor ? await updateVendor(vendor.id, data) : await createVendor(data);
-      if (list.length) await backfillVendor(saved.id);
+      if (list.length || envelope) await backfillVendor(saved.id);
       onSaved();
       onClose();
     } catch (err) {
@@ -459,6 +459,7 @@ export function VendorForm({ open, vendor, vendors, envelopes, onClose, onSaved 
         <TextArea label="Statement text it starts with (one per line)" value={matches}
           onChange={(e) => setMatches(e.target.value)} placeholder="PAYPAL *STMARYSCHURCH" />
         <Select label="Usual envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)}
+          hint={envelope ? "Spending from this vendor that has no envelope goes here, from the bank, a sync or typed in, including earlier spending." : "Pick one and spending from this vendor goes into it on its own."}
           options={[{ value: "", label: "None" }, ...envelopes.filter((e) => !e.archived || e.id === envelope).map((e) => ({ value: e.id, label: `${e.emoji ? e.emoji + " " : ""}${e.name}` }))]} />
         <div className="grid grid-cols-3 items-end gap-3">
           <Select label="Recurring" value={recurring} onChange={(e) => setRecurring(e.target.value as Cadence)}

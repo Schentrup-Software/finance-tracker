@@ -89,6 +89,13 @@ export function TransactionDetails({ tx, envelopes, vendors, onClose, onChanged 
   const year = Number(date.slice(0, 4)) || taxYearOf(tx);
   const deductible = taxAmount ? Math.min(parseMoney(taxAmount), parseMoney(amount)) : parseMoney(amount);
 
+  // Spending with no envelope takes the vendor's usual one (the server does the same on save).
+  function pickVendor(id: string) {
+    setVendor(id);
+    const usual = vendorById.get(id)?.default_envelope;
+    if (usual && !income && !envelope && !earner && envelopeById.has(usual)) setEnvelope(usual);
+  }
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
     const v = parseMoney(amount);
@@ -187,7 +194,7 @@ export function TransactionDetails({ tx, envelopes, vendors, onClose, onChanged 
         )}
 
         <div className="tray space-y-3 p-4">
-          <Select label="Vendor" value={vendor} onChange={(e) => setVendor(e.target.value)}
+          <Select label="Vendor" value={vendor} onChange={(e) => pickVendor(e.target.value)}
             hint={vendor && vendor === tx.vendor && !tx.vendor_locked ? "Matched from the statement text." : undefined}
             options={[{ value: "", label: "No vendor" }, ...vendors.filter((v) => !v.archived || v.id === tx.vendor)
               .map((v) => ({ value: v.id, label: vendorLabel(v) })), { value: NEW, label: "+ New vendor…" }]} />

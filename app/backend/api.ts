@@ -314,7 +314,7 @@ export const listVendorTransactions = (vendorId: string) =>
 
 /** Links earlier transactions with no vendor that fit the vendor's statement values. */
 export function backfillVendor(id: string) {
-  return pb.send<{ matched: number }>(`/api/vendors/${id}/backfill`, { method: "POST" });
+  return pb.send<{ matched: number; filled: number }>(`/api/vendors/${id}/backfill`, { method: "POST" });
 }
 
 /** Moves a vendor's transactions, documents and statement values into another vendor, then deletes it. */
