@@ -71,6 +71,8 @@ export interface Transaction extends BaseRecord {
   account_asset: string;
   /** The credit card it was charged to (a debt). */
   account_debt: string;
+  /** The bank hasn't posted it yet (from SimpleFIN). It counts against its envelope already. */
+  pending: boolean;
   /** Who the money went to. Set by matching the payee (statement value), or picked by hand. */
   vendor: string;
   /** The vendor was picked by hand: matching never changes it. */

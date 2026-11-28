@@ -372,7 +372,7 @@ n8n doesn't need to do anything for this; these endpoints are what the app uses.
 | `POST` | `/api/simplefin/skip` | | The household will enter accounts by hand: onboarding stops asking. Same answer as `GET` |
 | `POST` | `/api/simplefin/finish` | `{ "from"? }` | The end of onboarding: held connections start bringing in transactions, with a first pull now. `from` (`YYYY-MM-DD`) moves spending accounts that would start later back to that day, only when no history was imported. `→ { "transactions", "payments", "errors" }` |
 | `POST` | `/api/simplefin/connect` | `{ "setup_token", "sync_hour_utc", "hold"? }` | Claims the setup token (each works once), saves the connection and pulls its account list. `→ { "id", "pulled", "error" }`; `error` is set if that first pull failed |
-| `POST` | `/api/simplefin/{id}/sync` | | Pulls now. `→ { "accounts", "transactions", "payments", "warnings" }` |
+| `POST` | `/api/simplefin/{id}/sync` | | Pulls now. `→ { "accounts", "transactions", "payments", "settled", "warnings" }` (`settled`: pending transactions that posted) |
 | `DELETE` | `/api/simplefin/{id}` | | Forgets the connection and its account list. Transactions, payments, assets and debts it made stay |
 
 Onboarding: step 1 connects SimpleFIN with `hold: true` and saves what each account is for, with
@@ -391,7 +391,18 @@ How a pull works:
   that was off in the morning catches up within the hour once a day has gone by.
 - It asks for transactions since the last pull less five days (banks post late), or the first
   time since the account's `sync_from` day; never more than 89 days back (the Bridge's limit).
-  Pending transactions are left out until they post.
+  It also asks for pending transactions (`pending=1`), and reaches back far enough to cover the
+  oldest one still saved as pending.
+- **Pending transactions** are saved with `pending: true` and count against their envelope right
+  away. When the bank posts one, the same transaction is updated: `pending` goes `false` and its
+  `amount`, `date` and `payee` become the bank's (a tip, a gas station's hold), keeping its
+  envelope and anything set by hand. Banks often give the posted transaction a new id; then it's
+  matched to the pending one on the same account and direction, posted on the day or up to ten
+  days later: the same amount and place first, or the same place with a different amount, or
+  the same amount within five days. The transaction's `external_id` becomes the posted one's.
+  A pending transaction the bank stops sending with nothing posted to match it (a hold that was
+  let go) is deleted once it's more than three days old. A pending card payment waits until it
+  posts, and a pending withdrawal is only paired with a card payment once it posts.
 - Accounts with `use: "spending"`: money out is an `expense`, money in is `income`, with
   `external_id` `sfin-<account id>-<transaction id>`, so overlapping pulls never duplicate.
   Transactions on or after `sync_from` only. They link to the account with `account_asset` or
@@ -562,6 +573,7 @@ Envelope cash left = allocation (+ carried, for rollover envelopes) − the mont
 | `account` | text | Bank or card account's name, e.g. `Visa` |
 | `account_asset` | relation → assets | The checking, savings or cash account it happened in |
 | `account_debt` | relation → debts | The credit card it was charged to |
+| `pending` | bool | The bank hasn't posted it yet (SimpleFIN). It already counts against its envelope |
 | `vendor` | relation → vendors | Set by matching `payee`, or by hand |
 | `vendor_locked` | bool | The vendor was picked by hand; matching leaves it alone |
 | `tax_category` | `charity` `medical` `child_care` `ira` `none` or empty | Overrides the vendor's and envelope's category. Empty: use theirs |

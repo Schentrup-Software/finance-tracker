@@ -613,7 +613,7 @@ test("SimpleFIN: connect, choose what each account is for, pull, and match an im
     await shot(page, "16-choose-accounts");
 
     await page.getByRole("button", { name: "Save 4 accounts and pull" }).click();
-    await expect(page.getByText(/Pulled 4 accounts: 4 new transactions and 1 card payment/)).toBeVisible();
+    await expect(page.getByText(/Pulled 4 accounts: 5 new transactions and 1 card payment/)).toBeVisible();
     await expect(page.getByText(/transactions through/).first()).toBeVisible();
     await shot(page, "17-bank-accounts");
 

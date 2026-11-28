@@ -10,6 +10,8 @@
 // - GET <access URL>/accounts?start-date=&end-date= answers with every account the
 //   person connected, its balance, and its posted transactions in the window
 //   (at most 90 days per request). The Bridge expects about one pull a day.
+// - With pending=1 it also sends transactions that haven't posted yet (pending: true).
+//   Some banks give the posted one a new id, and its amount can change (a tip).
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const DAY = 86400;
@@ -19,6 +21,11 @@ const MAX_WINDOW_DAYS = 89;
 const OVERLAP_DAYS = 5;
 // A card payment and the checking withdrawal that paid it can post this many days apart.
 const PAIR_DAYS = 5;
+// A pending transaction can post this many days after it happened.
+const SETTLE_DAYS = 10;
+// A pending transaction the bank stopped sending, with nothing posted to match it, is
+// dropped (a hold that was let go) once it's this many days old.
+const PENDING_GRACE_DAYS = 3;
 
 /** Decodes base64 (standard or URL-safe, padding optional) to a string. */
 function decodeBase64(text) {
@@ -210,8 +217,13 @@ function answerErrors(body) {
   return out;
 }
 
-/** The accounts in an /accounts answer, flattened: { id, name, org, currency, balance, available_balance, balance_date, transactions }. */
-function readAccounts(body) {
+/**
+ * The accounts in an /accounts answer, flattened: { id, name, org, currency, balance, available_balance, balance_date, transactions }.
+ * Pending transactions are kept with `pending: true`, dated the day they happened (or `nowSeconds`'s day when the bank
+ * doesn't say).
+ */
+function readAccounts(body, nowSeconds) {
+  const today = dayOf(nowSeconds || Math.floor(Date.now() / 1000));
   const orgs = {};
   for (const c of (body && body.connections) || []) {
     if (c && c.conn_id) orgs[c.conn_id] = c.org_name || c.name || "";
@@ -228,9 +240,10 @@ function readAccounts(body) {
       balance: money(a.balance),
       available_balance: a["available-balance"] === undefined ? null : money(a["available-balance"]),
       balance_date: a["balance-date"] ? dayOf(a["balance-date"]) : "",
-      transactions: (a.transactions || []).filter((t) => t && t.id && !t.pending && Number(t.posted) > 0).map((t) => ({
+      transactions: (a.transactions || []).filter((t) => t && t.id && (t.pending === true || Number(t.posted) > 0)).map((t) => ({
         id: String(t.id),
-        date: dayOf(t.transacted_at && Number(t.transacted_at) > 0 ? t.transacted_at : t.posted),
+        date: Number(t.transacted_at) > 0 ? dayOf(t.transacted_at) : Number(t.posted) > 0 ? dayOf(t.posted) : today,
+        pending: t.pending === true,
         amount: money(t.amount),
         payee: String(t.payee || t.description || "").trim().slice(0, 200),
         description: String(t.description || "").trim(),
@@ -252,6 +265,8 @@ function readAccounts(body) {
  * - Money into a card that reads like a payment is a payment on the card, and the
  *   withdrawal that paid it (same amount, within 5 days, on another spending account)
  *   is the other side of it, not spending.
+ * - Pending transactions come in too (`pending: true`), so they come out of their
+ *   envelope right away. A pending card payment waits until it posts.
  * Balance-only accounts bring in no transactions.
  */
 function planPull(accounts, known) {
@@ -268,16 +283,19 @@ function planPull(accounts, known) {
       if (isKnown(ext)) continue;
       const note = t.memo && t.memo !== t.payee ? t.memo : (t.description !== t.payee ? t.description : "");
       if (a.debt && t.amount > 0 && looksLikeCardPayment(t.payee + " " + t.description)) {
+        // A card payment comes in once it posts.
+        if (t.pending) continue;
         plan.payments.push({ external_id: ext, debt: a.debt, date: t.date, amount: t.amount, note: t.payee, from_asset: "", from_external_id: "" });
         continue;
       }
       const tx = {
         external_id: ext, kind: t.amount < 0 ? "expense" : "income", date: t.date, amount: Math.abs(t.amount),
         payee: t.payee, note: note.slice(0, 2000), account: a.name,
-        account_asset: a.asset || "", account_debt: a.asset ? "" : a.debt || "",
+        account_asset: a.asset || "", account_debt: a.asset ? "" : a.debt || "", pending: t.pending === true,
       };
       plan.transactions.push(tx);
-      if (a.asset && t.amount < 0) outflows.push(tx);
+      // Only a posted withdrawal pays a card payment.
+      if (a.asset && t.amount < 0 && !tx.pending) outflows.push(tx);
     }
   }
   // Pair each new card payment with the withdrawal that paid it: closest date first.
@@ -300,6 +318,65 @@ function planPull(accounts, known) {
   return plan;
 }
 
+const NOISE = /^(POS|DEBIT|CREDIT|PURCHASE|CARD|CHECKCARD|CHECK|ACH|VISA|MC|RECURRING|PENDING|PREAUTH|AUTH|AUTHORIZATION|ONLINE|WWW|COM|THE|SQ|TST|PAYPAL|INC|LLC|CO)$/;
+
+/** The words of a statement value that say who it is: no store numbers or card-network noise. */
+function payeeWords(text) {
+  return String(text || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim().split(" ")
+    .filter((w) => w.length >= 3 && !/\d/.test(w) && !NOISE.test(w));
+}
+
+/** Whether two statement values look like the same place ("SHELL OIL 1234" and "Shell Oil 57442"). */
+function samePayee(a, b) {
+  const x = payeeWords(a);
+  const y = payeeWords(b);
+  if (!x.length || !y.length) return false;
+  return y.indexOf(x[0]) !== -1 || x.indexOf(y[0]) !== -1;
+}
+
+/**
+ * Pending transactions the bank stopped sending, matched to the posted transactions that took their place
+ * (banks often give the posted one a new id). Same account and direction, posting on the day or up to
+ * SETTLE_DAYS later. The same amount and place match first; a different amount (a tip, a gas station's hold)
+ * needs the same place.
+ *   pending: [{ key, account, date, amount (signed), payee }]
+ *   posted:  [{ key, account, date, amount (signed), payee }] (new posted transactions only)
+ * Returns [{ pending: key, posted: key }].
+ */
+function matchPending(pending, posted) {
+  const cents = (n) => Math.round(Number(n) * 100);
+  const options = [];
+  for (const p of pending || []) {
+    for (const t of posted || []) {
+      if (t.account !== p.account || Math.sign(t.amount) !== Math.sign(p.amount)) continue;
+      const after = (epochOfDay(t.date) - epochOfDay(p.date)) / DAY;
+      if (after < -1 || after > SETTLE_DAYS) continue;
+      const exact = cents(t.amount) === cents(p.amount);
+      const same = samePayee(p.payee, t.payee);
+      if (!same && !(exact && after <= PAIR_DAYS)) continue;
+      // Lower is better: the same amount and place, then the same place, then the closest day and amount.
+      const rank = (exact && same ? 0 : same ? 1 : 2) * 1e9 + Math.abs(after) * 1e6 + Math.abs(cents(t.amount) - cents(p.amount));
+      options.push({ p: p.key, t: t.key, rank: rank });
+    }
+  }
+  options.sort((a, b) => a.rank - b.rank);
+  const usedP = new Set();
+  const usedT = new Set();
+  const out = [];
+  for (const o of options) {
+    if (usedP.has(o.p) || usedT.has(o.t)) continue;
+    usedP.add(o.p);
+    usedT.add(o.t);
+    out.push({ pending: o.p, posted: o.t });
+  }
+  return out;
+}
+
+/** Whether an unmatched pending transaction the bank stopped sending should go: it's past PENDING_GRACE_DAYS. */
+function pendingDropped(date, today) {
+  return (epochOfDay(today) - epochOfDay(date)) / DAY > PENDING_GRACE_DAYS;
+}
+
 /** Whether a payee is a paycheck from this employer ("ACME CORP PAYROLL" and "Acme Corp"). */
 function fromEmployer(payee, employer) {
   const norm = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
@@ -309,8 +386,9 @@ function fromEmployer(payee, employer) {
 }
 
 module.exports = {
-  PAIR_DAYS, MAX_WINDOW_DAYS, OVERLAP_DAYS,
+  PAIR_DAYS, MAX_WINDOW_DAYS, OVERLAP_DAYS, SETTLE_DAYS, PENDING_GRACE_DAYS,
   decodeBase64, encodeBase64, claimUrlFromToken, splitAccessUrl, checkAccessUrl,
   dayOf, epochOfDay, daysApart, windowStart, isDue, pickMinute, parseMinute,
   looksLikeCardPayment, debtBalance, transactionExternalId, answerErrors, readAccounts, planPull, fromEmployer,
+  payeeWords, samePayee, matchPending, pendingDropped,
 };
