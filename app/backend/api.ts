@@ -351,6 +351,8 @@ export interface UnmatchedStatement {
   total: number;
   last_date: string;
   example: string;
+  /** How many of its payments are in each envelope (envelope id → count); ones with no envelope are left out. */
+  envelopes: Record<string, number>;
 }
 
 /** Statement values with no vendor yet, most frequent first. */

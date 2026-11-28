@@ -1240,17 +1240,18 @@ function backfillVendor(app, ownerId, vendorId) {
  * budget (paychecks, fills) is left out.
  */
 function unmatchedStatements(app, ownerId) {
-  const rows = arrayOf(new DynamicModel({ payee: "", n: 0, total: -0, last: "" }));
+  const rows = arrayOf(new DynamicModel({ payee: "", envelope: "", n: 0, total: -0, last: "" }));
   app.db().newQuery(
-    "SELECT payee, COUNT(*) AS n, SUM(CASE WHEN kind = 'income' THEN -amount ELSE amount END) AS total, MAX(date) AS last " +
-    "FROM transactions WHERE owner = {:o} AND vendor = '' AND payee != '' AND earner = '' AND (kind = 'expense' OR envelope != '') GROUP BY payee",
+    "SELECT payee, envelope, COUNT(*) AS n, SUM(CASE WHEN kind = 'income' THEN -amount ELSE amount END) AS total, MAX(date) AS last " +
+    "FROM transactions WHERE owner = {:o} AND vendor = '' AND payee != '' AND earner = '' AND (kind = 'expense' OR envelope != '') GROUP BY payee, envelope",
   ).bind({ o: ownerId }).all(rows);
   const groups = {};
   const m = matcher();
   for (const r of rows) {
     const key = m.normalizeStatement(r.payee);
-    const g = groups[key] || (groups[key] = { pattern: key, count: 0, total: 0, last_date: "", example: r.payee });
+    const g = groups[key] || (groups[key] = { pattern: key, count: 0, total: 0, last_date: "", example: r.payee, envelopes: {} });
     g.count += r.n;
+    if (r.envelope) g.envelopes[r.envelope] = (g.envelopes[r.envelope] || 0) + r.n;
     g.total = Math.round((g.total + r.total) * 100) / 100;
     if (r.last > g.last_date) { g.last_date = r.last; g.example = r.payee; }
   }

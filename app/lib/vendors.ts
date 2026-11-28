@@ -196,3 +196,19 @@ export function spendingByVendor(
   }
   return [...rows.values()].sort((a, b) => b.total - a.total);
 }
+
+/**
+ * The envelope a statement value's payments usually come from, to suggest as a new
+ * vendor's usual envelope: at least 10 of them have an envelope and more than 75%
+ * of those are in the same one. Otherwise "".
+ */
+export function suggestEnvelope(counts: Record<string, number> | null | undefined): string {
+  let total = 0;
+  let top = "";
+  for (const [id, n] of Object.entries(counts ?? {})) {
+    if (!id || n <= 0) continue;
+    total += n;
+    if (!top || n > counts![top]) top = id;
+  }
+  return total >= 10 && counts![top] / total > 0.75 ? top : "";
+}

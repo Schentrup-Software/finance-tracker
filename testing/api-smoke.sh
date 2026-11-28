@@ -304,9 +304,11 @@ check "and the vendor it names fills in its usual envelope" "$(j -H "$A" -X POST
 j -H "$A" -X POST "$B/api/collections/transactions/records" -d '{"kind":"expense","amount":20,"date":"2027-01-02","payee":"PUBLIX #1234"}' > /dev/null
 j -H "$A" -X POST "$B/api/collections/transactions/records" -d '{"kind":"expense","amount":25,"date":"2027-01-09","payee":"Publix #999"}' > /dev/null
 check "unmatched statement text is grouped by its stable start" "$(j -H "$A" "$B/api/vendors/unmatched" | python3 -c 'import sys,json; print([(i["pattern"],i["count"]) for i in json.load(sys.stdin)["items"] if i["pattern"]=="PUBLIX"])')" "[('PUBLIX', 2)]"
+j -H "$A" -X POST "$B/api/collections/transactions/records" -d "{\"kind\":\"expense\",\"amount\":3,\"date\":\"2027-01-10\",\"payee\":\"Publix #77\",\"envelope\":\"$BILLS\"}" > /dev/null
+check "unmatched statement text counts its payments in each envelope" "$(j -H "$A" "$B/api/vendors/unmatched" | python3 -c 'import sys,json; print([i["envelopes"] for i in json.load(sys.stdin)["items"] if i["pattern"]=="PUBLIX"][0] == {sys.argv[1]: 1})' "$BILLS")" "True"
 PUB=$(j -H "$A" -X POST "$B/api/collections/vendors/records" -d '{"name":"Publix","matches":["PUBLIX"]}' | field '["id"]')
 j -H "$A" -X POST "$B/api/vendors/$PUB/backfill" > /dev/null
-check "merging moves the payments" "$(j -H "$A" -X POST "$B/api/vendors/$PUB/merge" -d "{\"into\":\"$CHURCH\"}" | field '["moved"]')" "2"
+check "merging moves the payments" "$(j -H "$A" -X POST "$B/api/vendors/$PUB/merge" -d "{\"into\":\"$CHURCH\"}" | field '["moved"]')" "3"
 check "and the statement text" "$(j -H "$A" "$B/api/collections/vendors/records/$CHURCH" | field '["matches"]')" "['PAYPAL *STMARYSCHURCH', 'PUBLIX']"
 check "another household can't see my vendors" "$(j -H "$OTHER" "$B/api/collections/vendors/records/$CHURCH" | field '["status"]')" "404"
 check "another household can't tag a payment with my vendor" "$(j -H "$OTHER" -X POST "$B/api/collections/transactions/records" -d "{\"kind\":\"expense\",\"amount\":1,\"date\":\"2027-01-01\",\"vendor\":\"$CHURCH\"}" | field '["status"]')" "400"
