@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
-  createEnvelope, createTransaction, listEarners, listWaitingDeposits, deleteEnvelope, deleteTransaction, errorMessage, fromPbDate,
+  createEnvelope, createTransaction, transferBetweenEnvelopes, listEarners, listWaitingDeposits, deleteEnvelope, deleteTransaction, errorMessage, fromPbDate,
   listTaxDocuments, listVendors, loadMonth, setAllocation, startMonth, subscribeAll, toPbDate, updateBudget, updateEnvelope,
   type MonthData,
 } from "~/backend/api";
 import {
   ENVELOPE_GROUPS, TAX_CATEGORIES, type Color, type Earner, type Envelope, type EnvelopeGroup, type TaxCategory,
-  type TaxDocument, type Transaction, type TransactionKind, type Vendor,
+  type TaxDocument, type Transaction, type Vendor,
 } from "~/backend/types";
 import { EnvelopeArt } from "~/components/EnvelopeArt";
 import { FinishSetup } from "~/components/FinishSetup";
@@ -82,7 +82,7 @@ export default function BudgetPage() {
 
   const [openEnvelope, setOpenEnvelope] = useState<string | null>(null);
   const [editing, setEditing] = useState<Envelope | "new" | null>(null);
-  const [adding, setAdding] = useState<TransactionKind | null>(null);
+  const [adding, setAdding] = useState<TransactionTab | null>(null);
   const [editIncome, setEditIncome] = useState(false);
   const [importing, setImporting] = useState(false);
   // Bumped when a budget is started by hand, so onboarding can finish SimpleFIN's setup.
@@ -215,8 +215,7 @@ export default function BudgetPage() {
                   <Icon name={reordering ? "check" : "grip"} className="h-5 w-5" /> {reordering ? "Done" : "Reorder"}
                 </Button>
               )}
-              <Button small color="mint" onClick={() => setAdding("expense")}><Icon name="cash" className="h-5 w-5" /> Spend</Button>
-              <Button small color="butter" onClick={() => setAdding("income")}><Icon name="plus" className="h-5 w-5" /> Income</Button>
+              <Button small color="mint" onClick={() => setAdding("expense")}><Icon name="plus" className="h-5 w-5" /> Transaction</Button>
             </div>
           }>Envelopes</SectionTitle>
 
@@ -265,8 +264,8 @@ export default function BudgetPage() {
         budgetId={data?.budget?.id ?? null} count={data?.envelopes.length ?? 0}
         onClose={() => setEditing(null)} onSaved={reload} />
 
-      {data && (
-        <TransactionForm kind={adding} envelopes={sorted.map((s) => s.envelope).filter((e) => !e.archived)} month={month}
+      {data?.budget && (
+        <TransactionForm tab={adding} summaries={sorted.filter((s) => !s.envelope.archived)} budgetId={data.budget.id} month={month}
           onClose={() => setAdding(null)} onSaved={reload} />
       )}
 
@@ -802,12 +801,24 @@ function EnvelopeForm({ open, envelope, budgetId, count, onClose, onSaved }: {
   );
 }
 
-// ---------- Spending and income ----------
+// ---------- Transactions: spend, income, transfer ----------
 
-function TransactionForm({ kind, envelopes, month, onClose, onSaved }: {
-  kind: TransactionKind | null; envelopes: Envelope[]; month: string; onClose: () => void; onSaved: () => void;
+export type TransactionTab = "expense" | "income" | "transfer";
+
+const TRANSACTION_TABS: { key: TransactionTab; label: string; emoji: string; color: Color }[] = [
+  { key: "expense", label: "Spend", emoji: "💸", color: "mint" },
+  { key: "income", label: "Income", emoji: "💰", color: "butter" },
+  { key: "transfer", label: "Transfer", emoji: "🔁", color: "sky" },
+];
+
+function TransactionForm({ tab: openTab, summaries, budgetId, month, onClose, onSaved }: {
+  tab: TransactionTab | null; summaries: EnvelopeSummary[]; budgetId: string; month: string;
+  onClose: () => void; onSaved: () => void;
 }) {
+  const envelopes = summaries.map((s) => s.envelope);
+  const [tab, setTab] = useState<TransactionTab>("expense");
   const [envelope, setEnvelope] = useState("");
+  const [toEnvelope, setToEnvelope] = useState("");
   const [earner, setEarner] = useState("");
   const [earners, setEarners] = useState<Earner[]>([]);
   const [amount, setAmount] = useState("");
@@ -817,34 +828,46 @@ function TransactionForm({ kind, envelopes, month, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!kind) return;
-    if (kind === "income") {
-      listEarners().then((es) => {
-        const active = es.filter((e) => !e.archived);
-        setEarners(active);
-        setEarner(active[0]?.id ?? "");
-      }).catch(() => setEarners([]));
-    }
+    if (!openTab) return;
+    setTab(openTab);
+    listEarners().then((es) => {
+      const active = es.filter((e) => !e.archived);
+      setEarners(active);
+      setEarner(active[0]?.id ?? "");
+    }).catch(() => setEarners([]));
     setEnvelope(envelopes[0]?.id ?? "");
+    setToEnvelope(envelopes[1]?.id ?? "");
     setAmount("");
     setPayee("");
     setDate(defaultDate(month));
     setError(null);
-  }, [kind, month]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [openTab, month]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function switchTab(next: TransactionTab) {
+    setTab(next);
+    setError(null);
+    if (next === "transfer" && toEnvelope === envelope) setToEnvelope(envelopes.find((e) => e.id !== envelope)?.id ?? "");
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     const v = parseMoney(amount);
     if (v <= 0) return setError("Enter an amount.");
-    if (kind === "expense" && !envelope) return setError("Pick an envelope.");
+    if (tab !== "income" && !envelope) return setError("Pick an envelope.");
+    if (tab === "transfer" && !toEnvelope) return setError("Pick the envelope to move it to.");
+    if (tab === "transfer" && toEnvelope === envelope) return setError("Pick two different envelopes.");
     setBusy(true);
     try {
-      await createTransaction({
-        kind: kind!, amount: v, date: toPbDate(date),
-        payee: payee.trim() || (kind === "income" && earner ? `${earners.find((e) => e.id === earner)?.name ?? ""} paycheck`.trim() : ""),
-        envelope: kind === "expense" ? envelope : "",
-        earner: kind === "income" ? earner : "",
-      });
+      if (tab === "transfer") {
+        await transferBetweenEnvelopes(budgetId, envelope, toEnvelope, v);
+      } else {
+        await createTransaction({
+          kind: tab, amount: v, date: toPbDate(date),
+          payee: payee.trim() || (tab === "income" && earner ? `${earners.find((e) => e.id === earner)?.name ?? ""} paycheck`.trim() : ""),
+          envelope: tab === "expense" ? envelope : "",
+          earner: tab === "income" ? earner : "",
+        });
+      }
       onSaved();
       onClose();
     } catch (err) {
@@ -854,27 +877,65 @@ function TransactionForm({ kind, envelopes, month, onClose, onSaved }: {
     }
   }
 
-  const isIncome = kind === "income";
+  const isIncome = tab === "income";
+  const color = TRANSACTION_TABS.find((t) => t.key === tab)!.color;
+  const label = (s: EnvelopeSummary) =>
+    `${s.envelope.emoji ? s.envelope.emoji + " " : ""}${s.envelope.name} · ${money(s.left, { cents: true })} left`;
+  const options = summaries.map((s) => ({ value: s.envelope.id, label: label(s) }));
+  const plainOptions = envelopes.map((e) => ({ value: e.id, label: `${e.emoji ? e.emoji + " " : ""}${e.name}` }));
+  const from = summaries.find((s) => s.envelope.id === envelope);
+  const moving = parseMoney(amount);
   return (
-    <Modal open={kind !== null} title={isIncome ? "Money in" : "Spend cash"} onClose={onClose} color={isIncome ? "butter" : "mint"}>
+    <Modal open={openTab !== null} title="Transaction" onClose={onClose} color={color}>
+      <div className="tray mb-5 grid grid-cols-3 gap-2 p-2" role="tablist" aria-label="Transaction type">
+        {TRANSACTION_TABS.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => switchTab(t.key)}
+            className={cx(
+              "flex min-w-0 items-center justify-center gap-1.5 rounded-[18px] px-2 py-2.5 font-black transition-all",
+              `c-${t.color}`,
+              tab === t.key ? "chunk translate-y-0" : "opacity-70 hover:bg-white/70 hover:opacity-100",
+            )}
+            style={tab === t.key ? { borderRadius: 18, boxShadow: "0 5px 0 var(--cd)" } : undefined}>
+            <span aria-hidden="true">{t.emoji}</span> {t.label}
+          </button>
+        ))}
+      </div>
+
       <form onSubmit={save} className="space-y-4">
-        {!isIncome && (
-          <Select label="From envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)}
-            options={envelopes.map((e) => ({ value: e.id, label: `${e.emoji ? e.emoji + " " : ""}${e.name}` }))} />
+        {tab === "transfer" ? (
+          <>
+            <Select label="From envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)} options={options} />
+            <Select label="To envelope" value={toEnvelope} onChange={(e) => setToEnvelope(e.target.value)}
+              options={options.filter((o) => o.value !== envelope)} />
+            <MoneyInput label="Amount" required value={amount} onChange={(e) => setAmount(e.target.value)}
+              hint={`Moves money in ${monthLabel(month)}'s budget.`} />
+            {from && moving > from.left && (
+              <p className="text-sm font-bold text-[var(--coral-deep)]">
+                That's more than the {money(Math.max(0, from.left), { cents: true })} left in {from.envelope.name}. It will go negative.
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            {!isIncome && (
+              <Select label="From envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)} options={plainOptions} />
+            )}
+            {isIncome && earners.length > 0 && (
+              <Select label="Whose paycheck?" value={earner} onChange={(e) => setEarner(e.target.value)}
+                hint="Paychecks are checked against the last paystub. If the amount changed, you'll be asked for the new paystub."
+                options={[...earners.map((e) => ({ value: e.id, label: e.name })), { value: "", label: "Not a paycheck" }]} />
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <MoneyInput label={isIncome ? "Amount deposited" : "Amount"} required value={amount} onChange={(e) => setAmount(e.target.value)} />
+              <TextInput label="Date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+            </div>
+            <TextInput label={isIncome ? "From" : "Where"} placeholder={isIncome ? "Paycheck" : "Publix"}
+              value={payee} onChange={(e) => setPayee(e.target.value)} />
+          </>
         )}
-        {isIncome && earners.length > 0 && (
-          <Select label="Whose paycheck?" value={earner} onChange={(e) => setEarner(e.target.value)}
-            hint="Paychecks are checked against the last paystub. If the amount changed, you'll be asked for the new paystub."
-            options={[...earners.map((e) => ({ value: e.id, label: e.name })), { value: "", label: "Not a paycheck" }]} />
-        )}
-        <div className="grid grid-cols-2 gap-3">
-          <MoneyInput label={isIncome ? "Amount deposited" : "Amount"} required value={amount} onChange={(e) => setAmount(e.target.value)} />
-          <TextInput label="Date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
-        </div>
-        <TextInput label={isIncome ? "From" : "Where"} placeholder={isIncome ? "Paycheck" : "Publix"}
-          value={payee} onChange={(e) => setPayee(e.target.value)} />
         <ErrorNote message={error} />
-        <FormActions saving={busy} color={isIncome ? "butter" : "mint"} submitLabel={isIncome ? "Add income" : "Spend"} />
+        <FormActions saving={busy} color={color}
+          submitLabel={tab === "transfer" ? "Move money" : isIncome ? "Add income" : "Spend"} />
       </form>
     </Modal>
   );

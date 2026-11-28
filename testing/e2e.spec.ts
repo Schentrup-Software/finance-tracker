@@ -48,6 +48,15 @@ test("first visit creates the account, then sign-up closes", async ({ page, requ
   expect((await res.json()).signupOpen).toBe(false);
 });
 
+/** Opens the Transaction modal on one of its tabs (Spend, Income or Transfer). */
+async function openTransaction(page: Page, tab: "Spend" | "Income" | "Transfer") {
+  await page.getByRole("button", { name: "Transaction", exact: true }).click();
+  const d = page.getByRole("dialog");
+  await d.getByRole("tab", { name: new RegExp(tab) }).click();
+  await expect(d.getByRole("tab", { name: new RegExp(tab) })).toHaveAttribute("aria-selected", "true");
+  return d;
+}
+
 async function signIn(page: Page) {
   await page.goto("/login");
   await page.getByLabel("Email").fill(EMAIL);
@@ -75,10 +84,24 @@ test("budget: start a month with starter envelopes, fund and spend", async ({ pa
   await dialog.getByRole("button", { name: "Close" }).click();
 
   await expect(page.getByRole("button", { name: /^Groceries: \$479\.55 left of \$600/ })).toBeVisible();
+
+  // Move money between envelopes: it comes out of Groceries and into Gas, and the month's total stays the same.
+  const t = await openTransaction(page, "Transfer");
+  await t.getByLabel("From envelope").selectOption({ label: "🥕 Groceries · $479.55 left" });
+  await t.getByLabel("To envelope").selectOption({ label: "⛽ Gas · $0.00 left" });
+  await t.getByLabel("Amount").pressSequentially("500");
+  await expect(t.getByText(/more than the \$479\.55 left in Groceries/)).toBeVisible();
+  await t.getByLabel("Amount").fill("79.55");
+  await expect(t.getByText(/more than/)).toHaveCount(0);
+  await shot(page, "02a-transfer");
+  await t.getByRole("button", { name: "Move money" }).click();
+  await expect(t).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Groceries: \$400 left/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Gas: \$79\.55 left/ })).toBeVisible();
   await page.getByRole("tab", { name: /Income/ }).click();
   await expect(page.getByText("$4,400").first()).toBeVisible(); // left to budget
 
-  await page.getByRole("button", { name: "Income", exact: true }).click();
+  await openTransaction(page, "Income");
   await page.getByRole("dialog").getByLabel("Amount").fill("2500");
   await page.getByRole("dialog").getByLabel("From").fill("Paycheck");
   await page.getByRole("button", { name: "Add income" }).click();
@@ -169,7 +192,7 @@ test("paychecks: read a PDF paystub, then match the next paycheck to the cent", 
   await d.getByRole("button", { name: "Add earner" }).click();
 
   // A paycheck lands with no paystub on file: the app asks for one.
-  await page.getByRole("button", { name: "Income", exact: true }).click();
+  await openTransaction(page, "Income");
   d = page.getByRole("dialog");
   await d.getByLabel("Whose paycheck?").selectOption({ label: "Joey" });
   await d.getByLabel("Amount deposited").fill("2363.10");
@@ -203,7 +226,7 @@ test("paychecks: read a PDF paystub, then match the next paycheck to the cent", 
   await expect(page.getByText("+$341.34")).toBeVisible(); // paid by the employer
 
   // Next paycheck is a cent off: same taxes and deductions are assumed.
-  await page.getByRole("button", { name: "Income", exact: true }).click();
+  await openTransaction(page, "Income");
   d = page.getByRole("dialog");
   await d.getByLabel("Amount deposited").fill("2363.11");
   await d.getByLabel("Date").fill("2026-11-28");
@@ -418,7 +441,7 @@ test("household: the head adds a person, who shares the same budget", async ({ p
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/budget/);
   await expect(page.getByRole("button", { name: /Christmas: \$4,210/ })).toBeVisible();
-  await page.getByRole("button", { name: "Spend", exact: true }).click();
+  await openTransaction(page, "Spend");
   const s = page.getByRole("dialog");
   await s.getByLabel("From envelope").selectOption({ label: "🥕 Groceries" });
   await s.getByLabel("Amount").fill("12.34");
@@ -442,7 +465,7 @@ test("vendors and taxes: a recurring gift from Bills is matched, tagged and ackn
   await signIn(page);
 
   async function spend(envelope: string, amount: string, where: string, date?: string) {
-    await page.getByRole("button", { name: "Spend", exact: true }).click();
+    await openTransaction(page, "Spend");
     const s = page.getByRole("dialog");
     await s.getByLabel("From envelope").selectOption({ label: envelope });
     await s.getByLabel("Amount").fill(amount);

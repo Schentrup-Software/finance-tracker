@@ -178,3 +178,18 @@ export function reorder(ids: string[], from: number, to: number): string[] {
 export function sortUpdates(ordered: Pick<Envelope, "id" | "sort">[]): { id: string; sort: number }[] {
   return ordered.flatMap((e, i) => (e.sort === i ? [] : [{ id: e.id, sort: i }]));
 }
+
+/**
+ * Moving money between two envelopes for a month: what each envelope's
+ * allocation becomes. The money comes out of `from`'s allocation (which can go
+ * negative, like an imported envelope transfer) and into `to`'s.
+ */
+export function transferAllocations(
+  planned: Record<string, number>, from: string, to: string, amount: number,
+): { from: number; to: number } {
+  if (!from || !to) throw new Error("Pick both envelopes.");
+  if (from === to) throw new Error("Pick two different envelopes.");
+  const v = round2(amount);
+  if (!(v > 0)) throw new Error("Enter an amount.");
+  return { from: round2((planned[from] ?? 0) - v), to: round2((planned[to] ?? 0) + v) };
+}

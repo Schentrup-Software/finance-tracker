@@ -5,7 +5,9 @@ import type {
   Allocation, Asset, BaseRecord, Budget, Debt, DebtPayment, Draft, Earner, Envelope, Paystub, PaystubLine, SimplefinAccount,
   SimplefinConnection, TaxDocument, TaxYear, Transaction, Vendor,
 } from "./types";
+import { transferAllocations } from "~/lib/budget";
 import { monthRange } from "~/lib/dates";
+import { round2 } from "~/lib/money";
 
 // ---------- Auth ----------
 
@@ -191,6 +193,27 @@ export async function setAllocation(budgetId: string, envelopeId: string, amount
   });
   if (existing[0]) return update<Allocation>("allocations", existing[0].id, { amount });
   return create<Allocation>("allocations", { budget: budgetId, envelope: envelopeId, amount });
+}
+
+/**
+ * Moves `amount` of this month's money from one envelope to another by changing
+ * both envelopes' allocations (the same way an imported envelope transfer is kept).
+ */
+export async function transferBetweenEnvelopes(budgetId: string, from: string, to: string, amount: number) {
+  const existing = await list<Allocation>("allocations", {
+    filter: pb.filter("budget = {:b} && (envelope = {:f} || envelope = {:t})", { b: budgetId, f: from, t: to }),
+  });
+  const planned: Record<string, number> = {};
+  for (const a of existing) planned[a.envelope] = (planned[a.envelope] ?? 0) + a.amount;
+  const next = transferAllocations(planned, from, to, amount);
+  // An envelope can have more than one allocation row; adjust the first by the difference.
+  const apply = (envelope: string, target: number) => {
+    const first = existing.find((a) => a.envelope === envelope);
+    if (!first) return create<Allocation>("allocations", { budget: budgetId, envelope, amount: target });
+    return update<Allocation>("allocations", first.id, { amount: round2(first.amount + target - (planned[envelope] ?? 0)) });
+  };
+  await apply(from, next.from);
+  await apply(to, next.to);
 }
 
 export const createEnvelope = (d: Draft<Envelope>) => create<Envelope>("envelopes", d);

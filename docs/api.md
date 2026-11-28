@@ -547,6 +547,10 @@ Superuser-only through the collection API (and `token_hash` is hidden); use `/ap
 Left to budget = `planned_income` − sum of the month's allocations (aim for $0).
 Envelope cash left = allocation (+ carried, for rollover envelopes) − the month's expenses.
 
+A **Transfer** in the app's Transaction window moves money between envelopes by lowering one envelope's
+allocation for the month and raising another's by the same amount, so left to budget doesn't change. There's no
+transaction record for it. To do the same from n8n, update both allocations.
+
 ### `transactions` — money out of an envelope, or money in
 
 | Field | Type | |

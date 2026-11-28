@@ -72,7 +72,7 @@ export function Paychecks({ month, onAddIncome }: { month: string; onAddIncome?:
       <SectionTitle action={
         <div className="flex flex-wrap gap-x-2 gap-y-3 sm:justify-end">
           {onAddIncome && (
-            <Button small color="butter" onClick={onAddIncome}><Icon name="plus" className="h-5 w-5" /> Income</Button>
+            <Button small color="butter" onClick={onAddIncome}><Icon name="plus" className="h-5 w-5" /> Transaction</Button>
           )}
           {activeEarners.length > 0 && (
             <Button small color="sky" onClick={() => setStub({ earner: activeEarners[0].id })}>

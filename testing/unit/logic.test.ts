@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Allocation, Envelope, Transaction } from "~/backend/types";
-import { compareEnvelopes, monthLeftShare, monthlyToGoal, reorder, sortUpdates, summarize } from "~/lib/budget";
+import { compareEnvelopes, monthLeftShare, monthlyToGoal, reorder, sortUpdates, summarize, transferAllocations } from "~/lib/budget";
 import { interestLeft, paidShare, payoffMonths } from "~/lib/debts";
 import { equity, netWorth, groupFor } from "~/lib/assets";
 import { nextMonth, monthRange } from "~/lib/dates";
@@ -164,5 +164,28 @@ describe("envelope order", () => {
     expect(reorder(["a", "b", "c"], 0, 9)).toEqual(["b", "c", "a"]);
     expect(sortUpdates([{ id: "a", sort: 0 }, { id: "d", sort: 3 }, { id: "b", sort: 1 }, { id: "c", sort: 2 }]))
       .toEqual([{ id: "d", sort: 1 }, { id: "b", sort: 2 }, { id: "c", sort: 3 }]);
+  });
+});
+
+describe("envelope transfers", () => {
+  it("moves money out of one allocation and into another", () => {
+    expect(transferAllocations({ g: 600, r: 200 }, "g", "r", 50.255)).toEqual({ from: 549.74, to: 250.26 });
+  });
+  it("starts from zero for an envelope with nothing assigned, and can go negative", () => {
+    expect(transferAllocations({ g: 20 }, "g", "x", 30)).toEqual({ from: -10, to: 30 });
+  });
+  it("keeps the month's total assigned the same", () => {
+    const planned = { a: 100, b: 40 };
+    const next = transferAllocations(planned, "a", "b", 75);
+    expect(next.from + next.to).toBe(140);
+    const allocs = [alloc("a", next.from), alloc("b", next.to)];
+    const s = summarize([env("a"), env("b")], allocs, [], {}, 140);
+    expect(s.leftToBudget).toBe(0);
+    expect(s.envelopes.map((e) => e.left)).toEqual([25, 115]);
+  });
+  it("refuses the same envelope, a missing one, or no amount", () => {
+    expect(() => transferAllocations({}, "a", "a", 5)).toThrow(/different/);
+    expect(() => transferAllocations({}, "a", "", 5)).toThrow(/both/);
+    expect(() => transferAllocations({}, "a", "b", 0)).toThrow(/amount/);
   });
 });
