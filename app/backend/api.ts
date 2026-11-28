@@ -625,6 +625,8 @@ export interface SimplefinPull {
   accounts: number;
   transactions: number;
   payments: number;
+  /** Pending transactions saved earlier that the bank has now posted. */
+  settled?: number;
   warnings: string[];
 }
 

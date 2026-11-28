@@ -655,6 +655,7 @@ function EnvelopeModal({ s, budgetId, month, onClose, onEdit, onOpenTx, onChange
                 <span className="w-14 text-xs font-extrabold opacity-70">{shortDate(t.date)}</span>
                 <button type="button" className="flex-1 truncate text-left font-bold hover:underline" onClick={() => onOpenTx(t)}>
                   {t.payee || t.note || (t.kind === "income" ? "Money back" : "Spent")}
+                  {t.pending && <span className="pill c-sky ml-2">pending</span>}
                 </button>
                 <span className={cx("num font-black", t.kind === "income" && "text-[#4c9a63]")}>
                   {t.kind === "income" ? "+" : ""}{money(t.amount, { cents: true })}
@@ -943,6 +944,7 @@ function ActivityList({ data, summary, vendors, docs, onOpen }: {
                     <span className="block text-xs font-bold opacity-70">
                       {shortDate(fromPbDate(t.date))} · {env ? (income ? `Into ${env.name}` : env.name) : income ? "Income" : "No envelope"}
                       {t.account && <> · {t.account}</>}
+                      {t.pending && <span className="pill c-sky ml-2" title="The bank hasn't posted this yet">pending</span>}
                       {t.paystub_status === "needs_paystub" && <span className="pill c-butter ml-2">needs paystub</span>}
                       {t.paystub_status === "matched" && <span className="ml-2 opacity-70">· paystub ✓</span>}
                       {!vendor && t.payee && !t.earner && (!income || env) && <span className="pill c-white ml-2">who is this?</span>}

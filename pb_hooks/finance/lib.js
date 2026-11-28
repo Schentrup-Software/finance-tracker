@@ -1529,6 +1529,52 @@ function nearParams(owner, day, amount) {
   };
 }
 
+/** The household's SimpleFIN transactions still pending, on these SimpleFIN accounts (by their bank ids). */
+function savedPending(app, owner, sfinIds) {
+  if (!sfinIds.length) return [];
+  const s = sfin();
+  const rows = app.findRecordsByFilter("transactions", "owner = {:o} && pending = true && external_id ~ 'sfin-%'", "", 0, 0, { o: owner });
+  return rows.filter((r) => sfinIds.some((id) => r.getString("external_id").indexOf(s.transactionExternalId(id, "")) === 0));
+}
+
+/**
+ * Brings a saved pending transaction up to date with the bank's: its amount (a tip), day and
+ * statement value, and whether it has posted. Its envelope and anything set by hand stay.
+ * Returns whether it has posted now.
+ */
+function settleTransaction(app, rec, t, externalId) {
+  const amount = Math.abs(t.amount);
+  if (!amount || (t.amount > 0) !== (rec.get("kind") === "income")) return false;
+  const same = rec.getString("external_id") === externalId && Math.round(rec.getFloat("amount") * 100) === Math.round(amount * 100) &&
+    rec.getString("date").slice(0, 10) === t.date && (!t.payee || rec.getString("payee") === t.payee) && t.pending === true;
+  if (same) return false;
+  rec.set("external_id", externalId);
+  rec.set("amount", amount);
+  rec.set("date", pbDay(t.date));
+  if (t.payee) rec.set("payee", t.payee);
+  rec.set("pending", t.pending === true);
+  app.save(rec);
+  return t.pending !== true;
+}
+
+/**
+ * A posted withdrawal that is the other side of a card payment already brought in (same amount,
+ * within a few days, not yet paired): the payment is marked as paid from it. Returns whether it was.
+ */
+function pairWithdrawal(app, owner, asset, externalId, day, amount) {
+  let pay = null;
+  try {
+    pay = app.findFirstRecordByFilter("debt_payments",
+      "owner = {:o} && from_external_id = '' && external_id ~ 'sfin-%' && " +
+      "amount >= {:a1} && amount <= {:a2} && date >= {:lo} && date <= {:hi}", nearParams(owner, day, amount));
+  } catch (_) {}
+  if (!pay) return false;
+  pay.set("from_asset", asset);
+  pay.set("from_external_id", externalId);
+  app.save(pay);
+  return true;
+}
+
 /**
  * Pulls one connection: refreshes its accounts and their balances, and brings in the
  * transactions of accounts used for spending. Saves what went wrong on the connection
@@ -1547,18 +1593,25 @@ function pullSimplefin(app, conn) {
     const spending = conn.getBool("hold") ? [] :
       inUse.filter((a) => a.getString("use") === "spending" && (a.get("asset") || a.get("debt")));
     const nowSec = Math.floor(now / 1000);
+    const today = s.dayOf(nowSec);
     let query = "version=2";
+    let windowDay = "";
     if (spending.length > 0) {
-      query += "&start-date=" + s.windowStart(nowSec, spending.map((a) => ({
-        last_pulled: a.getString("last_pulled"), sync_from: a.getString("sync_from"),
-      })));
+      const froms = spending.map((a) => ({ last_pulled: a.getString("last_pulled"), sync_from: a.getString("sync_from") }));
+      // Reach back to the oldest transaction still pending, so the pull says what became of it.
+      const oldest = savedPending(app, owner, spending.map((a) => a.getString("sfin_id")))
+        .reduce((min, r) => { const d = r.getString("date").slice(0, 10); return !min || d < min ? d : min; }, "");
+      if (oldest) froms.push({ last_pulled: "", sync_from: oldest });
+      const start = s.windowStart(nowSec, froms);
+      windowDay = s.dayOf(start);
+      query += "&start-date=" + start + "&pending=1";
     } else {
       query += "&balances-only=1";
     }
     const body = fetchSimplefin(conn.getString("access_url"), query);
     const warnings = s.answerErrors(body);
-    const found = s.readAccounts(body);
-    const result = { accounts: found.length, transactions: 0, payments: 0, warnings: warnings };
+    const found = s.readAccounts(body, nowSec);
+    const result = { accounts: found.length, transactions: 0, payments: 0, settled: 0, warnings: warnings };
 
     app.runInTransaction((txApp) => {
       const accountsCol = txApp.findCollectionByNameOrId("simplefin_accounts");
@@ -1601,6 +1654,57 @@ function pullSimplefin(app, conn) {
       const known = (ext) =>
         recordExists(txApp, "transactions", "owner = {:o} && external_id = {:e}", { o: owner, e: ext }) ||
         recordExists(txApp, "debt_payments", "owner = {:o} && (external_id = {:e} || from_external_id = {:e})", { o: owner, e: ext });
+
+      // Pending transactions saved before: posted now (same id, or a new one), still pending, or let go.
+      const posted = [];
+      if (spending.length > 0) {
+        const pullsTx = linked.filter((a) => a.use === "spending" && (a.asset || a.debt) && spending.some((x) => x.getString("sfin_id") === a.id));
+        const saved = savedPending(txApp, owner, pullsTx.map((a) => a.id));
+        const feed = {};
+        const fresh = [];
+        for (const a of pullsTx) {
+          for (const t of a.transactions || []) {
+            const ext = s.transactionExternalId(a.id, t.id);
+            feed[ext] = { account: a.id, t: t };
+            if (t.pending || !t.amount || known(ext)) continue;
+            if (a.debt && t.amount > 0 && s.looksLikeCardPayment(t.payee + " " + t.description)) continue;
+            fresh.push({ key: ext, account: a.id, date: t.date, amount: t.amount, payee: t.payee });
+          }
+        }
+        const orphans = [];
+        for (const rec of saved) {
+          const ext = rec.getString("external_id");
+          const inFeed = feed[ext];
+          if (inFeed) {
+            if (settleTransaction(txApp, rec, inFeed.t, ext)) posted.push(rec);
+            continue;
+          }
+          const a = pullsTx.find((x) => ext.indexOf(s.transactionExternalId(x.id, "")) === 0);
+          if (!a) continue;
+          const sign = rec.get("kind") === "income" ? 1 : -1;
+          orphans.push({ key: rec.id, rec: rec, account: a.id, date: rec.getString("date").slice(0, 10), amount: sign * rec.getFloat("amount"), payee: rec.getString("payee") });
+        }
+        const matched = {};
+        for (const m of s.matchPending(orphans, fresh)) matched[m.pending] = m.posted;
+        for (const o of orphans) {
+          if (matched[o.key]) {
+            settleTransaction(txApp, o.rec, feed[matched[o.key]].t, matched[o.key]);
+            posted.push(o.rec);
+          } else if (!warnings.length && o.date >= windowDay && s.pendingDropped(o.date, today)) {
+            // The bank let the hold go (a pull with errors might just be missing it).
+            txApp.delete(o.rec);
+          }
+        }
+        result.settled = posted.length;
+      }
+      // A withdrawal that posted can be the other side of a card payment brought in earlier.
+      for (const rec of posted) {
+        if (rec.get("kind") !== "expense" || !rec.get("account_asset") || rec.get("envelope")) continue;
+        if (pairWithdrawal(txApp, owner, rec.get("account_asset"), rec.getString("external_id"), rec.getString("date").slice(0, 10), rec.getFloat("amount"))) {
+          txApp.delete(rec);
+        }
+      }
+
       const plan = s.planPull(linked, known);
 
       // A card payment whose withdrawal came in on an earlier day: that withdrawal isn't spending after all.
@@ -1609,7 +1713,7 @@ function pullSimplefin(app, conn) {
         let old = null;
         try {
           old = txApp.findFirstRecordByFilter("transactions",
-            "owner = {:o} && kind = 'expense' && account_asset != '' && envelope = '' && external_id ~ 'sfin-%' && " +
+            "owner = {:o} && kind = 'expense' && account_asset != '' && envelope = '' && pending = false && external_id ~ 'sfin-%' && " +
             "amount >= {:a1} && amount <= {:a2} && date >= {:lo} && date <= {:hi}", nearParams(owner, p.date, p.amount));
         } catch (_) {}
         if (old) {
@@ -1621,20 +1725,8 @@ function pullSimplefin(app, conn) {
       // A withdrawal that paid a card payment brought in on an earlier day.
       const keep = [];
       for (const t of plan.transactions) {
-        if (t.kind === "expense" && t.account_asset) {
-          let pay = null;
-          try {
-            pay = txApp.findFirstRecordByFilter("debt_payments",
-              "owner = {:o} && from_external_id = '' && external_id ~ 'sfin-%' && " +
-              "amount >= {:a1} && amount <= {:a2} && date >= {:lo} && date <= {:hi}", nearParams(owner, t.date, t.amount));
-          } catch (_) {}
-          if (pay) {
-            pay.set("from_asset", t.account_asset);
-            pay.set("from_external_id", t.external_id);
-            txApp.save(pay);
-            continue;
-          }
-        }
+        if (t.kind === "expense" && t.account_asset && !t.pending &&
+          pairWithdrawal(txApp, owner, t.account_asset, t.external_id, t.date, t.amount)) continue;
         keep.push(t);
       }
 
@@ -1643,7 +1735,7 @@ function pullSimplefin(app, conn) {
       for (const t of keep) {
         const rec = new Record(txCol);
         rec.set("owner", owner);
-        for (const k of ["external_id", "kind", "amount", "payee", "note", "account", "account_asset", "account_debt"]) rec.set(k, t[k]);
+        for (const k of ["external_id", "kind", "amount", "payee", "note", "account", "account_asset", "account_debt", "pending"]) rec.set(k, t[k]);
         rec.set("date", pbDay(t.date));
         if (t.kind === "income" && t.account_asset) {
           const earner = earners.find((e) => s.fromEmployer(t.payee, e.getString("employer")));
