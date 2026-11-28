@@ -106,3 +106,21 @@ describe("where the money goes", () => {
     ]);
   });
 });
+
+describe("suggestEnvelope", () => {
+  it("suggests the envelope most of 10 or more payments came from", () => {
+    expect(client.suggestEnvelope({ groceries: 8, gas: 2 })).toBe("groceries");
+    expect(client.suggestEnvelope({ groceries: 31, gas: 4, fun: 4 })).toBe("groceries");
+  });
+  it("needs more than 75%", () => {
+    expect(client.suggestEnvelope({ groceries: 15, gas: 5 })).toBe("");
+    expect(client.suggestEnvelope({ groceries: 16, gas: 5 })).toBe("groceries");
+  });
+  it("needs at least 10 payments with an envelope", () => {
+    expect(client.suggestEnvelope({ groceries: 9 })).toBe("");
+    expect(client.suggestEnvelope({ groceries: 10 })).toBe("groceries");
+    expect(client.suggestEnvelope({ "": 40, groceries: 9 })).toBe("");
+    expect(client.suggestEnvelope({})).toBe("");
+    expect(client.suggestEnvelope(undefined)).toBe("");
+  });
+});

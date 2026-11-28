@@ -16,7 +16,7 @@ import { money, parseMoney } from "~/lib/money";
 import { TAX_CATEGORY_EMOJI, TAX_CATEGORY_LABELS, maskTin } from "~/lib/tax";
 import {
   CADENCE_LABELS, cleanStatement, guessRecurring, monthlyCost, recurringState, spendingByVendor,
-  suggestVendorName, type RecurringState,
+  suggestEnvelope, suggestVendorName, type RecurringState,
 } from "~/lib/vendors";
 
 type Period = "month" | "year" | "12m";
@@ -288,22 +288,28 @@ export function LearnVendor({ item, vendors, envelopes, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // An existing vendor brings its usual envelope along; it can be changed here.
+  // Suggested when most of these payments already come from one (active) envelope.
+  const suggestion = useMemo(() => {
+    const id = suggestEnvelope(item?.envelopes);
+    return envelopes.some((e) => e.id === id && !e.archived) ? id : "";
+  }, [item, envelopes]);
+
+  // An existing vendor brings its usual envelope along (else the suggestion); it can be changed here.
   function pickVendor(id: string) {
     setVendor(id);
-    setEnvelope(id === NEW ? "" : vendors.find((v) => v.id === id)?.default_envelope ?? "");
+    setEnvelope((id === NEW ? "" : vendors.find((v) => v.id === id)?.default_envelope) || suggestion);
   }
 
   useEffect(() => {
     if (!item) return;
-    setEnvelope("");
+    setEnvelope(suggestion);
     setPattern(item.pattern);
     setVendor(NEW);
     setName(suggestVendorName(item.example));
     setEmoji("");
     setTax("");
     setError(null);
-  }, [item]);
+  }, [item, suggestion]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -350,7 +356,9 @@ export function LearnVendor({ item, vendors, envelopes, onClose, onSaved }: {
             </>
           )}
           <Select label="Usual envelope" value={envelope} onChange={(e) => setEnvelope(e.target.value)}
-            hint={envelope ? "These payments, and later ones, go here when they have no envelope." : undefined}
+            hint={envelope && envelope === suggestion
+              ? `Suggested: ${item.envelopes[suggestion]} of these payments came from it. These and later ones go here when they have no envelope.`
+              : envelope ? "These payments, and later ones, go here when they have no envelope." : undefined}
             options={[{ value: "", label: "None" }, ...envelopes.filter((e) => !e.archived || e.id === envelope)
               .map((e) => ({ value: e.id, label: `${e.emoji ? e.emoji + " " : ""}${e.name}` }))]} />
           <ErrorNote message={error} />

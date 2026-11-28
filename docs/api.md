@@ -445,7 +445,7 @@ statement values that belong to it in `matches`.
 | --- | --- | --- | --- |
 | `POST` | `/api/vendors/{id}/backfill` | | Links the household's transactions with no vendor (and not locked) that fit this vendor, then puts the vendor's spending with no envelope into its `default_envelope`. `{ "matched": 3, "filled": 2 }` |
 | `POST` | `/api/vendors/{id}/merge` | `{ "into": "<vendor id>" }` | Moves the vendor's transactions, documents and patterns into another vendor, then deletes it. `{ "moved": 12 }` |
-| `GET` | `/api/vendors/unmatched` | | Statement values with no vendor yet, grouped by pattern, most frequent first: `{ "items": [ { "pattern", "count", "total", "last_date", "example" } ] }`. Paychecks and income to the budget are left out |
+| `GET` | `/api/vendors/unmatched` | | Statement values with no vendor yet, grouped by pattern, most frequent first: `{ "items": [ { "pattern", "count", "total", "last_date", "example", "envelopes" } ] }`, where `envelopes` counts its payments in each envelope (`{ "<envelope id>": 12 }`; ones with no envelope are left out). Paychecks and income to the budget are left out |
 
 Adding a pattern to a vendor (a `PATCH` of `matches`) doesn't change earlier transactions;
 call `backfill` afterwards.
