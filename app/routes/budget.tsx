@@ -242,6 +242,7 @@ export default function BudgetPage() {
             </button>
           </div>
 
+          <NeedsEnvelopeList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
           <ActivityList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
         </>
       )}
@@ -910,53 +911,84 @@ function IncomeForm({ open, budgetId, value, onClose, onSaved }: {
   );
 }
 
-function ActivityList({ data, summary, vendors, docs, onOpen }: {
-  data: MonthData; summary: ReturnType<typeof summarize>; vendors: Vendor[]; docs: TaxDocument[]; onOpen: (t: Transaction) => void;
-}) {
+function activityLookups(data: MonthData, vendors: Vendor[], docs: TaxDocument[]) {
   const names = new Map(data.envelopes.map((e) => [e.id, e]));
   const vendorById = new Map(vendors.map((v) => [v.id, v]));
   const year = Number(data.transactions[0]?.date.slice(0, 4)) || 0;
   const tagged = new Map<string, TaxRow>(taxRows(data.transactions, vendorById, names, docs, year).map((r) => [r.tx.id, r]));
+  return { names, vendorById, tagged };
+}
+
+function TransactionRow({ t, lookups, onOpen }: {
+  t: Transaction; lookups: ReturnType<typeof activityLookups>; onOpen: (t: Transaction) => void;
+}) {
+  const env = lookups.names.get(t.envelope);
+  const vendor = lookups.vendorById.get(t.vendor);
+  const income = t.kind === "income";
+  const tax = lookups.tagged.get(t.id);
+  return (
+    <li>
+      <button type="button" onClick={() => onOpen(t)}
+        className="flex w-full items-center gap-3 rounded-2xl px-2 py-3 text-left hover:bg-white/60">
+        <span className={cx("flex h-10 w-10 flex-none items-center justify-center rounded-full text-lg",
+          `c-${income && !env ? "butter" : env?.color || "lilac"}`)} style={{ background: "var(--c)" }} aria-hidden="true">
+          {income && !env ? "💰" : env?.emoji || "✉️"}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-extrabold" title={vendor && t.payee ? t.payee : undefined}>
+            {vendor ? `${vendor.emoji ? vendor.emoji + " " : ""}${vendor.name}` : t.payee || (income ? "Income" : "Spent")}
+            {tax && <TaxBadge category={tax.category} warn={tax.needsAck} />}
+          </span>
+          <span className="block text-xs font-bold opacity-70">
+            {shortDate(fromPbDate(t.date))} · {env ? (income ? `Into ${env.name}` : env.name) : income ? "Income" : "No envelope"}
+            {t.account && <> · {t.account}</>}
+            {t.pending && <span className="pill c-sky ml-2" title="The bank hasn't posted this yet">pending</span>}
+            {t.paystub_status === "needs_paystub" && <span className="pill c-butter ml-2">needs paystub</span>}
+            {t.paystub_status === "matched" && <span className="ml-2 opacity-70">· paystub ✓</span>}
+            {!vendor && t.payee && !t.earner && (!income || env) && <span className="pill c-white ml-2">who is this?</span>}
+          </span>
+        </span>
+        <span className={cx("num font-black", income && "text-[#4c9a63]")}>
+          {income ? "+" : "−"}{money(t.amount, { cents: true })}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/** Expenses this month with no envelope yet. Hidden when there are none. */
+function NeedsEnvelopeList({ data, summary, vendors, docs, onOpen }: {
+  data: MonthData; summary: ReturnType<typeof summarize>; vendors: Vendor[]; docs: TaxDocument[]; onOpen: (t: Transaction) => void;
+}) {
+  const lookups = activityLookups(data, vendors, docs);
+  const items = summary.unassignedSpending;
+  if (items.length === 0) return null;
+  return (
+    <section aria-label="Needs an envelope">
+      <SectionTitle>Needs an envelope</SectionTitle>
+      <div className="tray c-butter p-3 sm:p-4" style={{ background: "var(--c)" }}>
+        <p className="px-2 pb-1 text-sm font-bold opacity-80">
+          {items.length === 1 ? "1 expense has" : `${items.length} expenses have`} no envelope yet. Tap one to pick an envelope.
+        </p>
+        <ul className="divide-y-2 divide-[rgba(106,93,123,.08)]">
+          {items.map((t) => <TransactionRow key={t.id} t={t} lookups={lookups} onOpen={onOpen} />)}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function ActivityList({ data, summary, vendors, docs, onOpen }: {
+  data: MonthData; summary: ReturnType<typeof summarize>; vendors: Vendor[]; docs: TaxDocument[]; onOpen: (t: Transaction) => void;
+}) {
+  const lookups = activityLookups(data, vendors, docs);
   if (data.transactions.length === 0) return null;
   return (
     <>
       <SectionTitle>Activity</SectionTitle>
       <div className="tray p-3 sm:p-4">
         <ul className="divide-y-2 divide-[rgba(106,93,123,.08)]">
-          {data.transactions.slice(0, 50).map((t) => {
-            const env = names.get(t.envelope);
-            const vendor = vendorById.get(t.vendor);
-            const income = t.kind === "income";
-            const tax = tagged.get(t.id);
-            return (
-              <li key={t.id}>
-                <button type="button" onClick={() => onOpen(t)}
-                  className="flex w-full items-center gap-3 rounded-2xl px-2 py-3 text-left hover:bg-white/60">
-                  <span className={cx("flex h-10 w-10 flex-none items-center justify-center rounded-full text-lg",
-                    `c-${income && !env ? "butter" : env?.color || "lilac"}`)} style={{ background: "var(--c)" }} aria-hidden="true">
-                    {income && !env ? "💰" : env?.emoji || "✉️"}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-extrabold" title={vendor && t.payee ? t.payee : undefined}>
-                      {vendor ? `${vendor.emoji ? vendor.emoji + " " : ""}${vendor.name}` : t.payee || (income ? "Income" : "Spent")}
-                      {tax && <TaxBadge category={tax.category} warn={tax.needsAck} />}
-                    </span>
-                    <span className="block text-xs font-bold opacity-70">
-                      {shortDate(fromPbDate(t.date))} · {env ? (income ? `Into ${env.name}` : env.name) : income ? "Income" : "No envelope"}
-                      {t.account && <> · {t.account}</>}
-                      {t.pending && <span className="pill c-sky ml-2" title="The bank hasn't posted this yet">pending</span>}
-                      {t.paystub_status === "needs_paystub" && <span className="pill c-butter ml-2">needs paystub</span>}
-                      {t.paystub_status === "matched" && <span className="ml-2 opacity-70">· paystub ✓</span>}
-                      {!vendor && t.payee && !t.earner && (!income || env) && <span className="pill c-white ml-2">who is this?</span>}
-                    </span>
-                  </span>
-                  <span className={cx("num font-black", income && "text-[#4c9a63]")}>
-                    {income ? "+" : "−"}{money(t.amount, { cents: true })}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
+          {data.transactions.slice(0, 50).map((t) => <TransactionRow key={t.id} t={t} lookups={lookups} onOpen={onOpen} />)}
         </ul>
         {summary.unassignedSpending.length > 0 && (
           <p className="px-2 pt-2 text-sm font-bold opacity-80">

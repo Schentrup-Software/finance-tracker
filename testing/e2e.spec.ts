@@ -86,6 +86,38 @@ test("budget: start a month with starter envelopes, fund and spend", async ({ pa
   await shot(page, "02-budget");
 });
 
+test("budget: expenses with no envelope are listed above Activity until assigned", async ({ page, request }) => {
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
+  const needs = page.getByRole("region", { name: "Needs an envelope" });
+  await expect(needs).toHaveCount(0); // nothing unassigned yet, so no section
+
+  const auth = await (await request.post("http://localhost:8090/api/collections/users/auth-with-password", {
+    data: { identity: EMAIL, password: PASSWORD },
+  })).json();
+  const today = new Date().toLocaleDateString("en-CA");
+  await request.post("http://localhost:8090/api/sync/transactions", {
+    headers: { Authorization: auth.token },
+    data: { records: [{ external_id: "needs-env-1", kind: "expense", date: today, amount: 42.17, payee: "CORNER HARDWARE" }] },
+  });
+  await page.reload();
+  await expect(needs).toBeVisible();
+  await expect(needs.getByText("1 expense has no envelope yet")).toBeVisible();
+  await shot(page, "02b-needs-envelope");
+
+  await needs.getByRole("button", { name: /CORNER HARDWARE/ }).click();
+  const d = page.getByRole("dialog");
+  await d.getByLabel("Envelope").selectOption({ label: "🎈 Fun Money" });
+  await d.getByRole("button", { name: "Save" }).click();
+  await expect(needs).toHaveCount(0);
+
+  // Leave the month as the later tests expect it.
+  const list = await (await request.get(`http://localhost:8090/api/collections/transactions/records?filter=${encodeURIComponent('external_id="needs-env-1"')}`, {
+    headers: { Authorization: auth.token },
+  })).json();
+  await request.delete(`http://localhost:8090/api/collections/transactions/records/${list.items[0].id}`, { headers: { Authorization: auth.token } });
+});
+
 test("debts: each loan has its own payoff date, payments lower the balance", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: /Debts/ }).click();
