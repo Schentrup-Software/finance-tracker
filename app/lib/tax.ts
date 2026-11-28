@@ -1,12 +1,15 @@
 // Tax-deductible spending from the budget: which transactions count, and the
 // year-end summary with the IRS floors and limits applied.
 //
-// Mortgage interest, state taxes and loan interest are out of scope: they are
-// reconciled by hand at year end and typed in as one "other itemized" total.
+// Mortgage interest on the main home and a second home is estimated from each
+// loan (or taken from its Form 1098). State and property taxes and other loan
+// interest are reconciled by hand at year end and typed in as one "other
+// itemized" total.
 
 import type {
-  Envelope, Paystub, PaystubCategory, PaystubLine, TaxCategory, TaxDocument, TaxPaidBy, TaxYear, Transaction, Vendor,
+  Asset, Debt, Envelope, Residence, Paystub, PaystubCategory, PaystubLine, TaxCategory, TaxDocument, TaxPaidBy, TaxYear, Transaction, Vendor,
 } from "~/backend/types";
+import { isMortgage, yearInterestEstimate } from "./debts";
 import { round2 } from "./money";
 
 export const TAX_CATEGORY_LABELS: Record<TaxCategory, string> = {
@@ -54,7 +57,7 @@ export const PUBLISHED_FIGURES: Record<number, TaxFigures> = {
   },
 };
 
-export type TaxSettings = TaxFigures & Pick<TaxYear, "year" | "agi" | "other_itemized" | "confirmed" | "qualifying_children"> & {
+export type TaxSettings = TaxFigures & Pick<TaxYear, "year" | "agi" | "other_itemized" | "confirmed" | "qualifying_children" | "mortgage_interest"> & {
   /** The saved record, when there is one. */
   id?: string;
 };
@@ -65,7 +68,7 @@ export function settingsFor(year: number, saved?: TaxYear | null): TaxSettings {
   const known = Object.keys(PUBLISHED_FIGURES).map(Number).sort((a, b) => a - b);
   const from = PUBLISHED_FIGURES[year] ? year : known.filter((y) => y <= year).pop() ?? known[0];
   return {
-    year, agi: 0, other_itemized: 0, qualifying_children: 0,
+    year, agi: 0, other_itemized: 0, qualifying_children: 0, mortgage_interest: null,
     confirmed: from === year,
     ...PUBLISHED_FIGURES[from],
   };
@@ -151,6 +154,110 @@ export function taxRows(
   return rows.sort((a, b) => a.tx.date.localeCompare(b.tx.date));
 }
 
+// ---------- Mortgage interest ----------
+
+export const RESIDENCE_LABELS: Record<Residence, string> = {
+  primary: "Main home", second_home: "Second home", rental: "Rental",
+};
+
+/** Married filing jointly: interest on mortgage debt above this (loans after Dec 15, 2017) is only partly deductible. */
+export const MORTGAGE_DEBT_LIMIT = 750000;
+
+export interface MortgageRow {
+  debt: Debt;
+  /** The real estate the loan is linked to. */
+  home: Asset | null;
+  residence: Residence | "";
+  /** The app's estimate for the year; null when the loan is missing its rate or payment. */
+  estimate: number | null;
+  /** Typed in from the lender's Form 1098, if any. */
+  form1098: number | null;
+  /** The 1098 figure, else the estimate. */
+  interest: number;
+  /** Itemized: the loan is on the main home or a second home. */
+  counts: boolean;
+}
+
+export interface MortgageSummary {
+  rows: MortgageRow[];
+  /** Interest that counts toward itemizing. */
+  total: number;
+  /** Interest on rentals: Schedule E, not itemized. */
+  rental: number;
+  todo: { key: string; text: string; count?: number }[];
+}
+
+/** The real-estate asset a loan is linked to. */
+export function homeOf(debt: Debt, assets: Asset[]): Asset | null {
+  return assets.find((a) => a.type === "real_estate" && (a.debts ?? []).includes(debt.id)) ?? null;
+}
+
+/**
+ * Mortgage interest for the year, loan by loan: mortgages, HELOCs and any loan
+ * linked to real estate. Loans on the main home and a second home count.
+ */
+export function mortgageInterest(
+  debts: Debt[], assets: Asset[], year: number, form1098: Record<string, number> | null | undefined, today: Date = new Date(),
+): MortgageSummary {
+  const rows: MortgageRow[] = [];
+  for (const debt of debts) {
+    const home = homeOf(debt, assets);
+    if (!isMortgage(debt) && !home) continue;
+    const typed = form1098?.[debt.id];
+    const has1098 = typeof typed === "number" && typed > 0;
+    if (debt.balance <= 0 && !has1098) continue;
+    const estimate = yearInterestEstimate(debt.balance, debt.interest_rate, debt.minimum_payment, year,
+      { dueDay: debt.due_day, originalBalance: debt.original_balance, today });
+    const residence = home?.residence ?? "";
+    const interest = has1098 ? round2(typed) : estimate ?? 0;
+    rows.push({
+      debt, home, residence, estimate, form1098: has1098 ? round2(typed) : null, interest,
+      counts: residence === "primary" || residence === "second_home",
+    });
+  }
+
+  const todo: MortgageSummary["todo"] = [];
+  const noHome = rows.filter((r) => !r.home);
+  if (noHome.length) {
+    todo.push({ key: "mortgage-home", count: noHome.length, text: `Link ${names(noHome.map((r) => r.debt.name))} to its home on the Assets tab, so its interest can count.` });
+  }
+  const homes = [...new Map(rows.filter((r) => r.home).map((r) => [r.home!.id, r.home!])).values()];
+  const unset = homes.filter((h) => !h.residence);
+  if (unset.length) {
+    todo.push({ key: "residence", count: unset.length, text: `Say whether ${names(unset.map((h) => h.name))} is your main home, a second home or a rental (Assets tab).` });
+  }
+  const allHomes = assets.filter((a) => a.type === "real_estate");
+  if (allHomes.filter((h) => h.residence === "primary").length > 1) {
+    todo.push({ key: "two-primary", text: "More than one property is marked as the main home. Only one can be." });
+  }
+  if (allHomes.filter((h) => h.residence === "second_home").length > 1) {
+    todo.push({ key: "two-second", text: "Only one second home's mortgage interest can be deducted. Pick the one that counts and mark the other a rental or leave it unset." });
+  }
+  const missing = rows.filter((r) => r.estimate === null && r.form1098 === null && r.residence !== "rental");
+  if (missing.length) {
+    todo.push({ key: "mortgage-rate", count: missing.length, text: `${names(missing.map((r) => r.debt.name))}: add the APR and monthly payment (principal and interest, no escrow) on the Debts tab, or type the Form 1098 amount.` });
+  }
+  const estimated = rows.filter((r) => r.counts && r.form1098 === null && r.estimate !== null);
+  if (estimated.length) {
+    todo.push({ key: "form-1098", count: estimated.length, text: `Mortgage interest is an estimate. Type in the Form 1098 amount once ${estimated.length === 1 ? "the lender sends it" : "the lenders send them"} in January.` });
+  }
+  const counted = rows.filter((r) => r.counts);
+  if (counted.reduce((t, r) => t + r.debt.balance, 0) > MORTGAGE_DEBT_LIMIT) {
+    todo.push({ key: "mortgage-limit", text: `The home loans add up to more than ${moneyText(MORTGAGE_DEBT_LIMIT)}, so only part of the interest may be deductible (Pub. 936).` });
+  }
+
+  return {
+    rows,
+    total: round2(counted.reduce((t, r) => t + r.interest, 0)),
+    rental: round2(rows.filter((r) => r.residence === "rental").reduce((t, r) => t + r.interest, 0)),
+    todo,
+  };
+}
+
+function names(list: string[]): string {
+  return list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
 // ---------- The year-end summary ----------
 
 export interface ByWhom {
@@ -192,6 +299,7 @@ export interface TaxReport {
     /** Where AGI sits against the deduction's phase-out range for a spouse covered at work. */
     phaseout: "below" | "in" | "above" | "unknown";
   };
+  mortgage: MortgageSummary;
   itemized: number;
   standard: number;
   /** Itemizing minus taking the standard deduction (positive: itemizing saves more). */
@@ -199,7 +307,9 @@ export interface TaxReport {
   todo: { key: string; text: string; count?: number }[];
 }
 
-export function yearReport(rows: TaxRow[], settings: TaxSettings): TaxReport {
+const NO_MORTGAGE: MortgageSummary = { rows: [], total: 0, rental: 0, todo: [] };
+
+export function yearReport(rows: TaxRow[], settings: TaxSettings, mortgage: MortgageSummary = NO_MORTGAGE): TaxReport {
   const s = settings;
   const agi = s.agi;
   const of = (c: TaxCategory) => rows.filter((r) => r.category === c);
@@ -233,7 +343,7 @@ export function yearReport(rows: TaxRow[], settings: TaxSettings): TaxReport {
     rows: medicalRows, byVendor: byVendor(medicalRows.filter((r) => !r.excluded)), total: medicalTotal,
     excluded: excludedTotal, floor: medicalFloor, deductible: round2(Math.max(0, medicalTotal - medicalFloor)),
   };
-  const itemized = round2(charity.deductible + medical.deductible + s.other_itemized);
+  const itemized = round2(charity.deductible + medical.deductible + mortgage.total + s.other_itemized);
   const standard = round2(s.standard_deduction + charity.nonitemizer);
 
   const todo: TaxReport["todo"] = [];
@@ -255,6 +365,7 @@ export function yearReport(rows: TaxRow[], settings: TaxSettings): TaxReport {
     todo.push({ key: "ira", text: `IRA contributions over the ${moneyText(s.ira_limit)} limit for ${over.map(([p]) => p || "someone").join(", ")} (the limit is ${moneyText(s.ira_limit + s.ira_catch_up)} at 50 or older).` });
   }
   if (iraRows.some((r) => !r.tx.tax_person.trim())) todo.push({ key: "ira-person", text: "Some IRA contributions don't say whose IRA they went to." });
+  todo.push(...mortgage.todo);
 
   return {
     settings: s,
@@ -266,6 +377,7 @@ export function yearReport(rows: TaxRow[], settings: TaxSettings): TaxReport {
       people: [...people].map(([person, total]) => ({ person, total, over: total > s.ira_limit })).sort((a, b) => a.person.localeCompare(b.person)),
       total: sum(iraRows), limit: s.ira_limit, phaseout,
     },
+    mortgage,
     itemized,
     standard,
     difference: round2(itemized - standard),

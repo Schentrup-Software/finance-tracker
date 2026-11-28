@@ -275,6 +275,11 @@ function DebtForm({ open, debt, onClose, onSaved }: { open: boolean; debt: Debt 
           <MoneyInput label="Monthly payment" value={f.minimum_payment ?? ""} onChange={set("minimum_payment")} />
           <TextInput label="Due day" type="number" min="1" max="31" value={f.due_day ?? ""} onChange={set("due_day")} />
         </div>
+        {(f.type === "mortgage" || f.type === "heloc") && (
+          <p className="-mt-2 text-xs font-bold opacity-70">
+            For the monthly payment, use principal and interest only (no escrow). The Taxes tab estimates the year's interest from these.
+          </p>
+        )}
         <TextArea label="Notes" value={f.notes ?? ""} onChange={set("notes")} />
         <ErrorNote message={error} />
         <FormActions saving={busy} color="coral" onDelete={debt ? remove : undefined} deleteLabel="Delete debt"

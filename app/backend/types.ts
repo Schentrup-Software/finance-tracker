@@ -139,6 +139,8 @@ export interface TaxYear extends BaseRecord {
   agi: number;
   other_itemized: number;
   confirmed: boolean;
+  /** Form 1098 mortgage interest per loan (debt id → amount). A loan not here uses the estimate. */
+  mortgage_interest: Record<string, number> | null;
   standard_deduction: number;
   charity_floor_pct: number;
   charity_cash_cap_pct: number;
@@ -188,6 +190,10 @@ export const ASSET_TYPES = [
 ] as const;
 export type AssetType = (typeof ASSET_TYPES)[number];
 
+/** What a property is to the household, for mortgage interest. */
+export const RESIDENCES = ["primary", "second_home", "rental"] as const;
+export type Residence = (typeof RESIDENCES)[number];
+
 export interface Asset extends BaseRecord {
   name: string;
   type: AssetType | "";
@@ -195,6 +201,8 @@ export interface Asset extends BaseRecord {
   value: number;
   as_of: string;
   debts: string[];
+  /** Real estate only: the main home, a second home or a rental. */
+  residence: Residence | "";
   notes: string;
   external_id: string;
 }

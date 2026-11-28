@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import {
   createAsset, deleteAsset, errorMessage, fromPbDate, listAssets, listDebts, subscribeAll, toPbDate, updateAsset,
 } from "~/backend/api";
-import { ASSET_TYPES, type Asset, type AssetType, type Debt } from "~/backend/types";
+import { ASSET_TYPES, RESIDENCES, type Asset, type AssetType, type Debt, type Residence } from "~/backend/types";
 import {
   Button, Card, EmptyState, ErrorNote, FormActions, Icon, Modal, MoneyInput, SectionTitle, Select, Stat,
   TextArea, TextInput, cx,
@@ -12,6 +12,7 @@ import { ASSET_EMOJI, ASSET_GROUPS, ASSET_LABELS, equity, groupFor, netWorth } f
 import { DEBT_EMOJI } from "~/lib/debts";
 import { shortDate, todayISO } from "~/lib/dates";
 import { money, parseMoney } from "~/lib/money";
+import { RESIDENCE_LABELS } from "~/lib/tax";
 
 export function meta() {
   return [{ title: "Assets · Finance Tracker" }];
@@ -121,7 +122,7 @@ export default function AssetsPage() {
         </p>
       )}
 
-      <AssetForm open={editing !== null} asset={editing === "new" ? null : editing} debts={debts}
+      <AssetForm open={editing !== null} asset={editing === "new" ? null : editing} debts={debts} assets={assets}
         onClose={() => setEditing(null)} onSaved={reload} />
     </div>
   );
@@ -147,6 +148,9 @@ function AssetCard({ asset, color, index, debtsById, onEdit }: {
           <span className="block text-sm font-bold opacity-75">
             {ASSET_LABELS[type]}{asset.institution && ` · ${asset.institution}`}
           </span>
+          {type === "real_estate" && asset.residence && (
+            <span className="pill c-white mt-1 inline-block !text-xs">{RESIDENCE_LABELS[asset.residence]}</span>
+          )}
         </span>
       </div>
       <div className="num mt-4 text-3xl font-black">{money(asset.value)}</div>
@@ -172,8 +176,8 @@ function AssetCard({ asset, color, index, debtsById, onEdit }: {
   );
 }
 
-function AssetForm({ open, asset, debts, onClose, onSaved }: {
-  open: boolean; asset: Asset | null; debts: Debt[]; onClose: () => void; onSaved: () => void;
+function AssetForm({ open, asset, debts, assets, onClose, onSaved }: {
+  open: boolean; asset: Asset | null; debts: Debt[]; assets: Asset[]; onClose: () => void; onSaved: () => void;
 }) {
   const [name, setName] = useState("");
   const [type, setType] = useState<AssetType>("savings");
@@ -181,6 +185,7 @@ function AssetForm({ open, asset, debts, onClose, onSaved }: {
   const [value, setValue] = useState("");
   const [asOf, setAsOf] = useState(todayISO());
   const [linked, setLinked] = useState<string[]>([]);
+  const [residence, setResidence] = useState<Residence | "">("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -193,6 +198,7 @@ function AssetForm({ open, asset, debts, onClose, onSaved }: {
     setValue(asset ? String(asset.value) : "");
     setAsOf(asset?.as_of ? fromPbDate(asset.as_of) : todayISO());
     setLinked(asset?.debts ?? []);
+    setResidence(asset?.residence ?? "");
     setNotes(asset?.notes ?? "");
     setError(null);
   }, [open, asset]);
@@ -206,10 +212,17 @@ function AssetForm({ open, asset, debts, onClose, onSaved }: {
     const data = {
       name: name.trim(), type, institution: institution.trim(), value: parseMoney(value),
       as_of: toPbDate(asOf), debts: linked, notes,
+      residence: type === "real_estate" ? residence : "" as const,
     };
     try {
       if (asset) await updateAsset(asset.id, data);
       else await createAsset(data);
+      // Only one main home: the one just picked takes over from any other.
+      if (data.residence === "primary") {
+        for (const other of assets) {
+          if (other.id !== asset?.id && other.residence === "primary") await updateAsset(other.id, { residence: "" });
+        }
+      }
       onSaved();
       onClose();
     } catch (err) {
@@ -243,6 +256,11 @@ function AssetForm({ open, asset, debts, onClose, onSaved }: {
           <MoneyInput label="Value" required value={value} onChange={(e) => setValue(e.target.value)} />
           <TextInput label="Value as of" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
         </div>
+        {type === "real_estate" && (
+          <Select label="This property is" value={residence} onChange={(e) => setResidence(e.target.value as Residence | "")}
+            hint="Mortgage interest on the main home and a second home counts on the Taxes tab. A rental's goes on Schedule E."
+            options={[{ value: "", label: "Not set" }, ...RESIDENCES.map((r) => ({ value: r, label: RESIDENCE_LABELS[r] }))]} />
+        )}
 
         <div>
           <div className="field-label">Debts tied to this</div>
