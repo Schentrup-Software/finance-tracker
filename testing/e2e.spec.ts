@@ -535,8 +535,13 @@ test("vendors and taxes: a recurring gift from Bills is matched, tagged and ackn
   await page.getByRole("button", { name: "Who is PUBLIX?" }).click();
   d = page.getByRole("dialog");
   await expect(d.getByLabel("Vendor name")).toHaveValue("Publix");
+  await d.getByLabel("Usual envelope").selectOption({ label: "🥕 Groceries" });
   await d.getByRole("button", { name: /^Match \d+ payments?$/ }).click();
   await expect(page.getByRole("button", { name: /^Publix: / })).toBeVisible();
+  await page.getByRole("button", { name: /^Publix: / }).click();
+  d = page.getByRole("dialog");
+  await expect(d.getByLabel("Usual envelope").locator("option:checked")).toHaveText("🥕 Groceries");
+  await d.getByRole("button", { name: "Close" }).click();
   await shot(page, "12-vendors");
 
   // Next month's gift is matched and tagged on its own; it's $250+, so it needs a receipt.
