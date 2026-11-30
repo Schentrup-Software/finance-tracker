@@ -77,3 +77,42 @@ export function addMonthsLabel(months: number, from: Date = new Date()): string 
   const d = new Date(from.getFullYear(), from.getMonth() + months, 1);
   return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
+
+/**
+ * Estimated interest paid on an amortizing loan in a calendar year: the interest
+ * part of the monthly payments made from January to December, as a lender's
+ * Form 1098 would report it. Works from today's balance: payments already made
+ * are walked back to January, the rest of the year is projected forward.
+ *
+ * `monthlyPayment` is principal and interest only (no escrow). Months whose
+ * walked-back balance is above `originalBalance` were before the loan began, so
+ * they add nothing. Returns null when the rate or payment is missing, or the
+ * payment doesn't cover the interest.
+ */
+export function yearInterestEstimate(
+  balance: number, aprPercent: number, monthlyPayment: number, year: number,
+  { dueDay = 1, originalBalance = 0, today = new Date() }: { dueDay?: number; originalBalance?: number; today?: Date } = {},
+): number | null {
+  const r = (aprPercent || 0) / 100 / 12;
+  if (r <= 0 || !monthlyPayment || monthlyPayment <= 0) return null;
+  if (balance <= 0) return 0;
+  if (monthlyPayment <= balance * r) return null;
+
+  // Payments made since January 1 of `year`, up to today (negative: the year is still ahead).
+  const paidThisYear = today.getMonth() + (today.getDate() >= Math.min(Math.max(dueDay || 1, 1), 28) ? 1 : 0);
+  const made = (today.getFullYear() - year) * 12 + paidThisYear;
+
+  // The balance before the year's first payment.
+  let b = balance;
+  for (let m = 0; m < made; m++) b = (b + monthlyPayment) / (1 + r);
+  for (let m = 0; m < -made && b > 0; m++) b = Math.max(0, b * (1 + r) - monthlyPayment);
+
+  let interest = 0;
+  const start = originalBalance > balance ? originalBalance + 0.01 : Infinity;
+  for (let m = 0; m < 12 && b > 0.005; m++) {
+    const i = b * r;
+    if (b <= start) interest += i;
+    b = Math.max(0, b + i - monthlyPayment);
+  }
+  return round2(interest);
+}

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  deleteTaxDocument, errorMessage, getTaxYear, listEnvelopes, listTaxDocuments, listTransactionsBetween, listVendors,
+  deleteTaxDocument, errorMessage, getTaxYear, listAssets, listDebts, listEnvelopes, listTaxDocuments, listTransactionsBetween, listVendors,
   loadYearPaystubs, saveTaxYear, subscribeAll, taxDocumentUrl, uploadTaxDocument,
 } from "~/backend/api";
-import type { Color, Envelope, TaxCategory, TaxDocument, TaxYear, Transaction, Vendor } from "~/backend/types";
+import type { Asset, Color, Debt, Envelope, TaxCategory, TaxDocument, TaxYear, Transaction, Vendor } from "~/backend/types";
 import {
   Button, Card, EmptyState, ErrorNote, FormActions, Icon, Modal, MoneyInput, RoundButton, SectionTitle, Stat, TextInput,
   Toggle, cx,
@@ -12,8 +12,9 @@ import { DOC_KIND_LABELS, TaxBadge, TransactionDetails, vendorLabel } from "~/co
 import { shortDate } from "~/lib/dates";
 import { money, parseMoney } from "~/lib/money";
 import {
-  PAID_BY_LABELS, TAX_CATEGORY_EMOJI, TAX_CATEGORY_LABELS, agiEstimate, maskTin, rowsToCsv, settingsFor, taxRows,
-  yearReport, type ByWhom, type TaxReport, type TaxRow, type TaxSettings,
+  PAID_BY_LABELS, RESIDENCE_LABELS, TAX_CATEGORY_EMOJI, TAX_CATEGORY_LABELS, agiEstimate, maskTin, mortgageInterest,
+  rowsToCsv, settingsFor, taxRows, yearReport, type ByWhom, type MortgageRow, type MortgageSummary, type TaxReport,
+  type TaxRow, type TaxSettings,
 } from "~/lib/tax";
 import { makeZip } from "~/lib/zip";
 
@@ -23,6 +24,8 @@ interface YearData {
   vendors: Vendor[];
   envelopes: Envelope[];
   docs: TaxDocument[];
+  debts: Debt[];
+  assets: Asset[];
   estimate: number;
 }
 
@@ -41,11 +44,11 @@ export function TaxesView({ initialYear }: { initialYear: number }) {
   const reload = useCallback(async () => {
     try {
       // IRA contributions made until the April deadline can count for this year.
-      const [saved, txs, vendors, envelopes, docs, stubs] = await Promise.all([
+      const [saved, txs, vendors, envelopes, docs, stubs, debts, assets] = await Promise.all([
         getTaxYear(year), listTransactionsBetween(`${year}-01-01`, `${year + 1}-05-01`), listVendors(), listEnvelopes(),
-        listTaxDocuments(year), loadYearPaystubs(year),
+        listTaxDocuments(year), loadYearPaystubs(year), listDebts(), listAssets(),
       ]);
-      setData({ saved, txs, vendors, envelopes, docs, estimate: agiEstimate(stubs.paystubs, stubs.lines) });
+      setData({ saved, txs, vendors, envelopes, docs, debts, assets, estimate: agiEstimate(stubs.paystubs, stubs.lines) });
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -53,13 +56,33 @@ export function TaxesView({ initialYear }: { initialYear: number }) {
   }, [year]);
 
   useEffect(() => { setData(null); reload(); }, [reload]);
-  useEffect(() => subscribeAll(["transactions", "vendors", "envelopes", "tax_documents", "tax_years"], reload), [reload]);
+  useEffect(() => subscribeAll(["transactions", "vendors", "envelopes", "tax_documents", "tax_years", "debts", "assets"], reload), [reload]);
 
   const vendorById = useMemo(() => new Map((data?.vendors ?? []).map((v) => [v.id, v])), [data]);
   const envelopeById = useMemo(() => new Map((data?.envelopes ?? []).map((e) => [e.id, e])), [data]);
   const settings = useMemo(() => settingsFor(year, data?.saved), [year, data]);
   const rows = useMemo(() => (data ? taxRows(data.txs, vendorById, envelopeById, data.docs, year) : []), [data, vendorById, envelopeById, year]);
-  const report = useMemo(() => yearReport(rows, settings), [rows, settings]);
+  const mortgage = useMemo(
+    () => mortgageInterest(data?.debts ?? [], data?.assets ?? [], year, settings.mortgage_interest),
+    [data, year, settings],
+  );
+  const report = useMemo(() => yearReport(rows, settings, mortgage), [rows, settings, mortgage]);
+
+  /** Saves (or clears, with null) a loan's Form 1098 figure for the year. */
+  async function save1098(debt: Debt, amount: number | null) {
+    if (!data) return;
+    const next = { ...(settings.mortgage_interest ?? {}) };
+    if (amount && amount > 0) next[debt.id] = amount;
+    else delete next[debt.id];
+    try {
+      // A year with nothing saved yet keeps the figures it shows.
+      const { id: _id, ...shown } = settings;
+      await saveTaxYear(data.saved, data.saved ? { mortgage_interest: next } : { ...shown, mortgage_interest: next });
+      reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
 
   async function uploadStatement(vendor: Vendor, file: File | undefined) {
     if (!file) return;
@@ -139,6 +162,8 @@ export function TaxesView({ initialYear }: { initialYear: number }) {
               </ul>
             </Card>
           )}
+
+          <MortgageSection mortgage={mortgage} year={year} onSave1098={save1098} />
 
           {rows.length === 0 ? (
             <div className="mt-8">
@@ -231,7 +256,7 @@ function Summary({ report, onEdit }: { report: TaxReport; onEdit: () => void }) 
       </Card>
       <Card color="lilac" className="pop-in p-6" style={{ ["--i" as any]: 1 }}>
         <Stat label="Itemized" value={money(report.itemized)}
-          hint={`${money(report.charity.deductible + report.medical.deductible)} from the budget + ${money(s.other_itemized)} other`} />
+          hint={`${money(report.charity.deductible + report.medical.deductible)} from the budget${report.mortgage.total ? ` + ${money(report.mortgage.total)} mortgage interest` : ""} + ${money(s.other_itemized)} other`} />
       </Card>
       <Card color={itemize ? "mint" : "butter"} className="pop-in p-6" style={{ ["--i" as any]: 2 }}>
         <Stat label={itemize ? "Itemizing saves" : "Standard is bigger by"} value={money(Math.abs(report.difference))}
@@ -337,6 +362,82 @@ function StatementCell({ vendor, docs, onUpload, onRemove }: {
   );
 }
 
+// ---------- Mortgage interest ----------
+
+function MortgageSection({ mortgage, year, onSave1098 }: {
+  mortgage: MortgageSummary; year: number; onSave1098: (debt: Debt, amount: number | null) => Promise<void>;
+}) {
+  if (mortgage.rows.length === 0) return null;
+  return (
+    <section aria-labelledby="tax-mortgage">
+      <SectionTitle><span id="tax-mortgage"><span aria-hidden="true">🏡</span> Mortgage interest</span></SectionTitle>
+      <Card color="lilac" className="p-5">
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-2xl bg-white/70 px-4 py-3">
+            <dt className="text-xs font-extrabold uppercase opacity-70">Deductible ({year})</dt>
+            <dd className="num text-2xl font-black">{money(mortgage.total, { cents: true })}</dd>
+          </div>
+          {mortgage.rental > 0 && (
+            <div className="rounded-2xl bg-white/70 px-4 py-3">
+              <dt className="text-xs font-extrabold uppercase opacity-70">Rentals (Schedule E, not itemized)</dt>
+              <dd className="num text-xl font-black">{money(mortgage.rental, { cents: true })}</dd>
+            </div>
+          )}
+        </dl>
+        <ul className="mt-4 space-y-2">
+          {mortgage.rows.map((r) => <MortgageLine key={r.debt.id} row={r} year={year} onSave1098={onSave1098} />)}
+        </ul>
+        <p className="mt-3 text-sm font-bold opacity-80">
+          Counts the main home and one second home. Estimates use each loan's balance, APR and monthly payment
+          (principal and interest) from the Debts tab. A HELOC's interest counts only if the money went into the home.
+        </p>
+      </Card>
+    </section>
+  );
+}
+
+function MortgageLine({ row, year, onSave1098 }: {
+  row: MortgageRow; year: number; onSave1098: (debt: Debt, amount: number | null) => Promise<void>;
+}) {
+  const [value, setValue] = useState(row.form1098 ? String(row.form1098) : "");
+  useEffect(() => setValue(row.form1098 ? String(row.form1098) : ""), [row.form1098]);
+
+  function commit() {
+    const n = value.trim() ? parseMoney(value) : null;
+    if ((n || null) !== row.form1098) onSave1098(row.debt, n);
+  }
+
+  return (
+    <li className={cx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl px-4 py-3", row.counts ? "bg-white/70" : "bg-white/40")}>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-extrabold">{row.debt.name}</span>
+        <span className="flex flex-wrap items-center gap-1 text-xs font-bold opacity-80">
+          {row.home ? <>{row.home.name}</> : <span className="pill c-coral">not linked to a home</span>}
+          {row.home && (row.residence
+            ? <span className={cx("pill", row.counts ? "c-mint" : "c-butter")}>{RESIDENCE_LABELS[row.residence]}</span>
+            : <span className="pill c-coral">main home? second home? rental?</span>)}
+          <span>
+            · estimate {row.estimate === null ? "needs APR and payment" : money(row.estimate, { cents: true })}
+          </span>
+        </span>
+      </span>
+      <label className="flex items-center gap-2 text-xs font-extrabold">
+        Form 1098
+        <span className="relative">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-black opacity-60">$</span>
+          <input className="input num w-32 !py-1 pl-6" inputMode="decimal" type="number" step="0.01" min="0"
+            aria-label={`Form 1098 interest for ${row.debt.name}, ${year}`} placeholder="from lender"
+            value={value} onChange={(e) => setValue(e.target.value)} onBlur={commit}
+            onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} />
+        </span>
+      </label>
+      <span className={cx("num w-28 text-right font-black", !row.counts && "line-through opacity-60")}>
+        {money(row.interest, { cents: true })}
+      </span>
+    </li>
+  );
+}
+
 // ---------- AGI and the year's figures ----------
 
 const FIGURES: { key: keyof TaxSettings; label: string; pct?: boolean; count?: boolean }[] = [
@@ -403,7 +504,7 @@ function TaxYearForm({ open, year, saved, settings, estimate, onClose, onSaved }
           </button>
         )}
         <MoneyInput label="Other itemized deductions" value={values.other_itemized ?? ""} onChange={set("other_itemized")}
-          hint="Mortgage interest, state and property taxes and the like, reconciled at year end." />
+          hint="State and property taxes and the like, reconciled at year end. Mortgage interest is counted on its own, so leave it out." />
         <TextInput label="Children the child care was for" type="number" min={0} max={20} value={values.qualifying_children ?? ""}
           onChange={set("qualifying_children")} />
 

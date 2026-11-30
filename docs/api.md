@@ -630,7 +630,8 @@ One per household per `year`. Percentages are in percent (`7.5`).
 | --- | --- | --- |
 | `year` | number, required | |
 | `agi` | number | Adjusted gross income; the floors are a share of it |
-| `other_itemized` | number | Mortgage interest, state taxes and the like, reconciled by hand |
+| `other_itemized` | number | State and property taxes and the like, reconciled by hand (mortgage interest is counted separately) |
+| `mortgage_interest` | json | Form 1098 box 1 per loan, `{ "<debt id>": 12345.67 }`. A mortgage or home loan not listed uses the app's estimate from its balance, `interest_rate` and `minimum_payment` |
 | `confirmed` | bool | The figures were checked against the IRS |
 | `standard_deduction` | number | |
 | `charity_floor_pct`, `charity_cash_cap_pct` | number | Only giving above the floor counts; cash gifts are capped at this share of AGI |
@@ -678,6 +679,7 @@ One per household per `year`. Percentages are in percent (`7.5`).
 | `value` | number | Can be negative (an overdrawn account) |
 | `as_of` | date | When the value was last checked |
 | `debts` | relation → debts (many) | Debts tied to this asset; equity = value − their balances |
+| `residence` | `primary` `second_home` `rental` | Real estate only. Interest on loans tied to the main home and a second home counts toward itemizing on the Taxes tab; a rental's doesn't |
 | `notes` | text | |
 | `external_id` | text | Unique per household |
 
