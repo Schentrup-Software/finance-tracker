@@ -59,6 +59,43 @@ describe("when to pull", () => {
     expect(sf.isDue(at("2026-11-27T12:48:00Z"), at("2026-11-26T11:48:00Z"), 11)).toBe(false);
   });
 
+  it("tries a failed morning pull again each hour for three hours", () => {
+    const failedAt = at("2026-11-27T11:48:00Z");
+    const lastGood = at("2026-11-26T11:48:00Z");
+    expect(sf.isDue(at("2026-11-27T12:48:00Z"), failedAt, 11, lastGood)).toBe(true);
+    expect(sf.isDue(at("2026-11-27T14:48:00Z"), at("2026-11-27T13:48:00Z"), 11, lastGood)).toBe(true);
+    expect(sf.isDue(at("2026-11-27T15:48:00Z"), at("2026-11-27T14:48:00Z"), 11, lastGood)).toBe(false);
+    // Not within the hour of the last try.
+    expect(sf.isDue(at("2026-11-27T12:20:00Z"), at("2026-11-27T12:05:00Z"), 11, lastGood)).toBe(false);
+    // It worked: no retry.
+    expect(sf.isDue(at("2026-11-27T12:48:00Z"), failedAt, 11, at("2026-11-27T11:49:30Z"))).toBe(false);
+    // Never pulled successfully counts as failed.
+    expect(sf.isDue(at("2026-11-27T12:48:00Z"), failedAt, 11, 0)).toBe(true);
+    // A failed "Pull now" in the evening doesn't start hourly retries.
+    expect(sf.isDue(at("2026-11-27T20:48:00Z"), at("2026-11-27T19:30:00Z"), 11, lastGood)).toBe(false);
+    // Across midnight UTC.
+    expect(sf.isDue(at("2026-11-28T01:10:00Z"), at("2026-11-27T23:10:00Z"), 23, at("2026-11-26T23:10:00Z"))).toBe(true);
+  });
+
+  it("knows a timeout from other failures", () => {
+    const joeys = 'GoError: Get "https://beta-bridge.simplefin.org/simplefin/accounts?version=2&start-date=1795651200&pending=1": context deadline exceeded';
+    expect(sf.isTimeout(joeys)).toBe(true);
+    expect(sf.isTimeout(new Error("net/http: request canceled (Client.Timeout exceeded while awaiting headers)"))).toBe(true);
+    expect(sf.isTimeout("dial tcp: lookup beta-bridge.simplefin.org: no such host")).toBe(false);
+    expect(sf.isTimeout("connection reset by peer")).toBe(false);
+  });
+
+  it("waits four minutes unless told otherwise, and never past PocketBase's five", () => {
+    expect(sf.fetchTimeout(undefined)).toBe(240);
+    expect(sf.fetchTimeout("")).toBe(240);
+    expect(sf.fetchTimeout("abc")).toBe(240);
+    expect(sf.fetchTimeout("120")).toBe(120);
+    expect(sf.fetchTimeout("900")).toBe(285);
+    expect(sf.fetchTimeout("1")).toBe(5);
+    expect(sf.slowMessage(240)).toMatch(/^SimpleFIN Bridge didn't answer within 4 minutes\. .*Nothing was changed/);
+    expect(sf.slowMessage(45)).toMatch(/within 45 seconds/);
+  });
+
   it("picks a minute away from the top and bottom of the hour", () => {
     const seen = new Set<number>();
     for (let r = 0; r < 1; r += 0.001) seen.add(sf.pickMinute(r));

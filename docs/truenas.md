@@ -128,6 +128,12 @@ transactions once every morning around 6 AM (your time when you connected), at a
 the hour it picks at random the first time it starts and keeps in `pb_data/simplefin_minute`.
 The container needs to reach `beta-bridge.simplefin.org` over https.
 
+The Bridge can take a few minutes to answer while it checks your banks, so the server waits up
+to 4 minutes, and a morning pull that fails is tried again each hour for three hours. If you
+still see "SimpleFIN Bridge didn't answer within 4 minutes", the Bridge itself was stuck (check
+the connection on its site). `SIMPLEFIN_TIMEOUT_SECONDS` under `environment:` changes the wait
+(at most 285, since the app gives up on a request after 5 minutes).
+
 If reading fails (for example "The OpenClaw agent answered with HTTP 403."), open the
 PocketBase dashboard → **Logs** and click the `POST /api/paystubs/read` entry. Its
 `details` show the URL called, the agent, whether a token was sent, and the gateway's

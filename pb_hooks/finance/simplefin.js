@@ -12,6 +12,8 @@
 //   (at most 90 days per request). The Bridge expects about one pull a day.
 // - With pending=1 it also sends transactions that haven't posted yet (pending: true).
 //   Some banks give the posted one a new id, and its amount can change (a tip).
+// - The Bridge can take minutes to answer while it waits on slow banks, and it counts
+//   every request against a small daily quota, so a pull waits long and retries little.
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const DAY = 86400;
@@ -26,6 +28,11 @@ const SETTLE_DAYS = 10;
 // A pending transaction the bank stopped sending, with nothing posted to match it, is
 // dropped (a hold that was let go) once it's this many days old.
 const PENDING_GRACE_DAYS = 3;
+// How long one request to the Bridge may take. PocketBase gives up on an HTTP answer after
+// five minutes, so "Pull now" has to finish inside that.
+const FETCH_TIMEOUT_SECONDS = 240;
+// A morning pull that failed is tried again once an hour for this many hours.
+const RETRY_HOURS = 3;
 
 /** Decodes base64 (standard or URL-safe, padding optional) to a string. */
 function decodeBase64(text) {
@@ -156,12 +163,37 @@ function windowStart(nowSeconds, accounts) {
  * Whether the morning pull is due. It runs once an hour at the instance's minute:
  * a connection pulls in its morning hour (UTC) unless it was tried in the last two
  * hours, and catches up at any hour once it's gone more than a day and a bit
- * (the server was off that morning).
+ * (the server was off that morning). When the last try failed (`lastSyncMs`, the last pull that
+ * worked or 0 for never, is older than it), it tries again each hour for RETRY_HOURS hours after the morning hour.
  */
-function isDue(nowMs, lastAttemptMs, syncHourUtc) {
+function isDue(nowMs, lastAttemptMs, syncHourUtc, lastSyncMs) {
   const hours = lastAttemptMs ? (nowMs - lastAttemptMs) / 3600000 : Infinity;
   if (hours >= 26) return true;
-  return new Date(nowMs).getUTCHours() === Number(syncHourUtc) && hours >= 2;
+  const hour = new Date(nowMs).getUTCHours();
+  if (hour === Number(syncHourUtc)) return hours >= 2;
+  const failed = typeof lastSyncMs === "number" && !!lastAttemptMs && lastSyncMs < lastAttemptMs;
+  const after = (hour - Number(syncHourUtc) + 24) % 24;
+  // 45 minutes, not 60: the hourly check's minute can drift a little.
+  return failed && hours >= 0.75 && after >= 1 && after <= RETRY_HOURS;
+}
+
+/** Whether an error from an HTTP call is a timeout (Go's wording), not a refusal or a bad address. */
+function isTimeout(err) {
+  return /deadline exceeded|Client\.Timeout|timeout awaiting|i\/o timeout|timed out/i.test(String((err && err.message) || err));
+}
+
+/** The seconds one request may take: SIMPLEFIN_TIMEOUT_SECONDS if set to a sensible number, else the default. */
+function fetchTimeout(setting) {
+  const n = Number(String(setting == null ? "" : setting).trim());
+  if (!String(setting == null ? "" : setting).trim() || !Number.isFinite(n)) return FETCH_TIMEOUT_SECONDS;
+  return Math.min(285, Math.max(5, Math.round(n)));
+}
+
+/** What to tell the person when the Bridge didn't answer in time. */
+function slowMessage(seconds) {
+  const wait = seconds >= 120 && seconds % 60 === 0 ? seconds / 60 + " minutes" : seconds + " seconds";
+  return "SimpleFIN Bridge didn't answer within " + wait + ". The Bridge is slow sometimes while it " +
+    "checks your banks. Nothing was changed. The morning pull tries again on its own, or press Pull now in a little while.";
 }
 
 /** A minute for the hourly check, kept away from the busy top and bottom of the hour. */
@@ -386,7 +418,8 @@ function fromEmployer(payee, employer) {
 }
 
 module.exports = {
-  PAIR_DAYS, MAX_WINDOW_DAYS, OVERLAP_DAYS, SETTLE_DAYS, PENDING_GRACE_DAYS,
+  PAIR_DAYS, MAX_WINDOW_DAYS, OVERLAP_DAYS, SETTLE_DAYS, PENDING_GRACE_DAYS, FETCH_TIMEOUT_SECONDS, RETRY_HOURS,
+  isTimeout, fetchTimeout, slowMessage,
   decodeBase64, encodeBase64, claimUrlFromToken, splitAccessUrl, checkAccessUrl,
   dayOf, epochOfDay, daysApart, windowStart, isDue, pickMinute, parseMinute,
   looksLikeCardPayment, debtBalance, transactionExternalId, answerErrors, readAccounts, planPull, fromEmployer,

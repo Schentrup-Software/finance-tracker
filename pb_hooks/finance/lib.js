@@ -1709,21 +1709,39 @@ function claimSimplefin(setupToken) {
   }
 }
 
-/** GET <access URL>/accounts. Returns the parsed answer, or throws with a message for the person. */
+/**
+ * GET <access URL>/accounts. Returns the parsed answer, or throws with a message for the person.
+ * Waits up to SIMPLEFIN_TIMEOUT_SECONDS (default 4 minutes) for the Bridge. A connection that fails
+ * quickly (a dropped connection, say) is tried once more; a timeout isn't, since that would run past
+ * what "Pull now" can wait for and spend another of the Bridge's daily requests.
+ */
 function fetchSimplefin(accessUrl, query) {
   const s = sfin();
   const parts = s.splitAccessUrl(accessUrl);
   const url = parts.base + "/accounts?" + query;
+  const timeout = s.fetchTimeout($os.getenv("SIMPLEFIN_TIMEOUT_SECONDS"));
   let res;
-  try {
-    res = $http.send({
-      url: url,
-      method: "GET",
-      headers: { Authorization: "Basic " + s.encodeBase64(parts.username + ":" + parts.password), Accept: "application/json" },
-      timeout: 90,
-    });
-  } catch (err) {
-    throw new Error("Couldn't reach SimpleFIN (" + safeUrl(parts.base) + "): " + err);
+  for (let attempt = 1; ; attempt++) {
+    const started = Date.now();
+    try {
+      res = $http.send({
+        url: url,
+        method: "GET",
+        headers: { Authorization: "Basic " + s.encodeBase64(parts.username + ":" + parts.password), Accept: "application/json" },
+        timeout: timeout,
+      });
+      break;
+    } catch (err) {
+      if (s.isTimeout(err)) {
+        console.log("SimpleFIN: no answer from " + safeUrl(parts.base) + " within " + timeout + "s (" + query.replace(/start-date=\d+/, "start-date=…") + ")");
+        throw new Error(s.slowMessage(timeout));
+      }
+      if (attempt < 2 && Date.now() - started < 30000) {
+        sleep(3000);
+        continue;
+      }
+      throw new Error("Couldn't reach SimpleFIN (" + safeUrl(parts.base) + "): " + err);
+    }
   }
   if (res.statusCode === 403 || res.statusCode === 401) {
     throw new Error("SimpleFIN refused this connection. It may have been disconnected on the Bridge. Connect again with a new setup token.");
@@ -2146,7 +2164,8 @@ function runDueSimplefin(app) {
   const all = app.findRecordsByFilter("simplefin_connections", "", "created", 0, 0);
   for (const conn of all) {
     const last = Date.parse(String(conn.getString("last_attempt") || "").replace(" ", "T"));
-    if (!s.isDue(now, Number.isFinite(last) ? last : 0, conn.getInt("sync_hour_utc"))) continue;
+    const synced = Date.parse(String(conn.getString("last_sync") || "").replace(" ", "T"));
+    if (!s.isDue(now, Number.isFinite(last) ? last : 0, conn.getInt("sync_hour_utc"), Number.isFinite(synced) ? synced : 0)) continue;
     try {
       const r = pullSimplefin(app, conn);
       console.log("SimpleFIN pull for " + conn.id + ": " + r.transactions + " transactions, " + r.payments + " payments");
