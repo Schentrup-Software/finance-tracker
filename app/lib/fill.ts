@@ -13,6 +13,8 @@ export interface AvailableMonth {
   budget: boolean;
   /** The month came from a history import: fills before it aren't known. */
   imported: boolean;
+  /** Someone told the app what was in the bank in this month (budgets.available_start). */
+  start?: boolean;
   /** Corrections made by hand so Available matches the bank. */
   adjust: number;
   /** Put into envelopes (allocations). */
@@ -25,26 +27,65 @@ export interface AvailableMonth {
   lapsed: number;
 }
 
+export interface Available {
+  amount: number;
+  /** The first month counted, or null when there's nothing to count from yet. */
+  since: string | null;
+  /**
+   * The count starts from a figure someone gave (the bank, on a first fill, or a Fix). Without
+   * one it started from $0, so it's missing whatever was already in the bank, and the app asks
+   * for that instead of showing the total.
+   */
+  counted: boolean;
+}
+
 /**
  * Money outside the envelopes. It counts from the first budget after the last imported month
  * (an import doesn't know what was filled, so older months can't be added up), plus `fillMonth`
  * when a fill is about to make that month's budget. `since` is null when there's nothing to
  * count from yet. A month's leftover in monthly envelopes comes back only once it's over.
  */
-export function availableNow(
-  rows: AvailableMonth[], thisMonth: string, fillMonth?: string,
-): { amount: number; since: string | null } {
+export function availableNow(rows: AvailableMonth[], thisMonth: string, fillMonth?: string): Available {
   const lastImported = rows.reduce((m, r) => (r.imported && r.month > m ? r.month : m), "");
   const starts = rows.filter((r) => r.budget && !r.imported && r.month > lastImported).map((r) => r.month);
   if (fillMonth && fillMonth > lastImported) starts.push(fillMonth);
-  if (!starts.length) return { amount: 0, since: null };
+  if (!starts.length) return { amount: 0, since: null, counted: false };
   const since = starts.sort()[0];
   let amount = 0;
+  let counted = false;
   for (const r of rows) {
     if (r.month < since) continue;
     amount += r.adjust + r.income - r.assigned - r.unassigned_spent + (r.month < thisMonth ? r.lapsed : 0);
+    if (r.start || r.adjust !== 0) counted = true;
   }
-  return { amount: round2(amount), since };
+  return { amount: round2(amount), since, counted };
+}
+
+/** What the bank says is outside the envelopes, from the household's accounts. */
+export interface BankFigure {
+  /** Checking and cash accounts. */
+  cash: number;
+  /** What's owed on credit cards: money already spent from envelopes but not yet paid. */
+  cards: number;
+  /** Everything already in envelopes, monthly and annual. */
+  inEnvelopes: number;
+  available: number;
+}
+
+/**
+ * Available as the bank sees it: checking and cash, less what the credit cards owe (spending
+ * the envelopes already paid for), less what's already sitting in envelopes. Savings and
+ * investments aren't counted: they aren't money the envelopes are filled from.
+ */
+export function bankAvailable(
+  assets: { type: string; value: number }[],
+  debts: { type: string; balance: number }[],
+  envelopeBalances: number[],
+): BankFigure {
+  const cash = round2(assets.filter((a) => a.type === "checking" || a.type === "cash").reduce((s, a) => s + (a.value || 0), 0));
+  const cards = round2(debts.filter((d) => d.type === "credit_card").reduce((s, d) => s + Math.max(0, d.balance || 0), 0));
+  const inEnvelopes = round2(envelopeBalances.reduce((s, b) => s + b, 0));
+  return { cash, cards, inEnvelopes, available: round2(cash - cards - inEnvelopes) };
 }
 
 /** What a line puts in: "add" puts the amount in; "set" makes the balance equal the amount. */

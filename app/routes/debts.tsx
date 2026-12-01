@@ -11,7 +11,7 @@ import {
 } from "~/components/ui";
 import { ASSET_EMOJI } from "~/lib/assets";
 import {
-  DEBT_EMOJI, DEBT_LABELS, addMonthsLabel, interestLeft, isMortgage, isPayrollLoan, paidShare, payoffMonths,
+  DEBT_EMOJI, DEBT_LABELS, addMonthsLabel, interestLeft, isMortgage, isPaidMonthly, isPayrollLoan, paidShare, payoffMonths,
 } from "~/lib/debts";
 import { shortDate, todayISO } from "~/lib/dates";
 import { money, parseMoney } from "~/lib/money";
@@ -61,20 +61,25 @@ export default function DebtsPage() {
     return (pa ?? Infinity) - (pb ?? Infinity) || a.balance - b.balance;
   };
   const all = debts ?? [];
+  const loans = all.filter((d) => !isPaidMonthly(d));
   const groups = [
     { key: "loans", title: "Loans and cards", note: null as string | null,
-      items: all.filter((d) => !isMortgage(d) && !isPayrollLoan(d) && d.balance > 0).sort(byPayoff) },
+      items: loans.filter((d) => !isMortgage(d) && !isPayrollLoan(d) && d.balance > 0).sort(byPayoff) },
+    { key: "cards", title: "Credit cards paid in full", note: "Paid off every month, like a debit card, so no payoff date. Give a card a monthly payment if you carry a balance on it.",
+      items: all.filter(isPaidMonthly).sort((a, b) => b.balance - a.balance) },
     { key: "payroll", title: "Paid from your paycheck", note: "Taken out of your pay before it reaches the bank.",
-      items: all.filter((d) => isPayrollLoan(d) && d.balance > 0).sort(byPayoff) },
+      items: loans.filter((d) => isPayrollLoan(d) && d.balance > 0).sort(byPayoff) },
     { key: "house", title: "The house", note: null,
-      items: all.filter((d) => isMortgage(d) && d.balance > 0).sort(byPayoff) },
-    { key: "done", title: "Paid off", note: null, items: all.filter((d) => d.balance <= 0) },
+      items: loans.filter((d) => isMortgage(d) && d.balance > 0).sort(byPayoff) },
+    { key: "done", title: "Paid off", note: null, items: loans.filter((d) => d.balance <= 0) },
   ];
 
   const totalOwed = all.reduce((s, d) => s + d.balance, 0);
   const monthly = all.filter((d) => d.balance > 0).reduce((s, d) => s + (d.minimum_payment || 0), 0);
-  const original = all.reduce((s, d) => s + Math.max(d.original_balance || 0, d.balance), 0);
-  const paid = Math.max(0, original - totalOwed);
+  // Cards paid in full each month go up and down with spending: they aren't being paid off.
+  const original = loans.reduce((s, d) => s + Math.max(d.original_balance || 0, d.balance), 0);
+  const paidOff = Math.max(0, original - loans.reduce((s, d) => s + d.balance, 0));
+  const paid = paidOff;
 
   if (!debts) {
     return <div className="py-20 text-center text-5xl"><span className="bob inline-block">⛓️</span><ErrorNote message={error} /></div>;
@@ -114,7 +119,7 @@ export default function DebtsPage() {
           {g.note && <p className="mb-3 font-semibold opacity-75">{g.note}</p>}
           <div className="space-y-5">
             {g.items.map((d, i) => (
-              <DebtCard key={d.id} debt={d} index={i} months={payoff.get(d.id) ?? null}
+              <DebtCard key={d.id} debt={d} index={i} months={payoff.get(d.id) ?? null} paidMonthly={g.key === "cards"}
                 fromPaycheck={payrollDebts.has(d.id)} assets={assetsByDebt.get(d.id) ?? []}
                 onEdit={() => setEditing(d)} onPay={() => setPaying(d)} />
             ))}
@@ -134,10 +139,11 @@ function pct(x: number) {
   return `${Math.round(x * 100)}%`;
 }
 
-function DebtCard({ debt, index, months, fromPaycheck, assets, onEdit, onPay }: {
-  debt: Debt; index: number; months: number | null; fromPaycheck: boolean; assets: Asset[]; onEdit: () => void; onPay: () => void;
+function DebtCard({ debt, index, months, paidMonthly, fromPaycheck, assets, onEdit, onPay }: {
+  debt: Debt; index: number; months: number | null; paidMonthly: boolean; fromPaycheck: boolean; assets: Asset[];
+  onEdit: () => void; onPay: () => void;
 }) {
-  const done = debt.balance <= 0;
+  const done = !paidMonthly && debt.balance <= 0;
   const type = (debt.type || "other") as DebtType;
   const share = paidShare(debt);
   const interest = done ? 0 : interestLeft(debt.balance, debt.interest_rate, debt.minimum_payment);
@@ -172,25 +178,29 @@ function DebtCard({ debt, index, months, fromPaycheck, assets, onEdit, onPay }: 
         </div>
         <div className="w-full sm:w-auto sm:text-right">
           <div className="num text-3xl font-black">{done ? "Paid off!" : money(debt.balance)}</div>
-          {!done && (
+          {paidMonthly ? (
+            <div className="text-sm font-bold opacity-75">{debt.balance > 0 ? "paid in full each month" : "nothing owed right now"}</div>
+          ) : !done && (
             <div className="text-sm font-bold opacity-75">
               {months === null
                 ? debt.minimum_payment ? "payment doesn't cover interest" : "add a monthly payment for a payoff date"
                 : <>paid off {addMonthsLabel(months)}</>}
             </div>
           )}
-          {!done && interest !== null && interest > 0 && (
+          {!done && !paidMonthly && interest !== null && interest > 0 && (
             <div className="text-xs font-bold opacity-60">{money(interest)} interest to go</div>
           )}
         </div>
       </div>
-      <div className="mt-4 flex items-center gap-4">
-        <div className="flex-1"><Meter value={share} color={done ? "mint" : "coral"} label="Paid off" /></div>
-        <span className="num w-12 text-right text-sm font-black">{pct(share)}</span>
-      </div>
+      {!paidMonthly && (
+        <div className="mt-4 flex items-center gap-4">
+          <div className="flex-1"><Meter value={share} color={done ? "mint" : "coral"} label="Paid off" /></div>
+          <span className="num w-12 text-right text-sm font-black">{pct(share)}</span>
+        </div>
+      )}
       <div className="mt-4 flex flex-wrap justify-end gap-x-2 gap-y-3">
         <button className="btn-ghost text-sm" onClick={onEdit}><Icon name="edit" className="h-4 w-4" /> Edit</button>
-        {!done && <Button small color="mint" onClick={onPay}><Icon name="cash" className="h-4 w-4" /> Record a payment</Button>}
+        {!done && debt.balance > 0 && <Button small color="mint" onClick={onPay}><Icon name="cash" className="h-4 w-4" /> Record a payment</Button>}
       </div>
     </Card>
   );

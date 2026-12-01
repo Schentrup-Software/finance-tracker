@@ -391,7 +391,7 @@ routerAdd("GET", "/api/finance/balances", (e) => {
   return e.json(200, lib.envelopeBalances(e.app, lib.householdOf(e.auth), month));
 }, $apis.requireAuth("users"));
 
-// GET /api/finance/available -> { months: [ { month, budget, imported, adjust, assigned, income, unassigned_spent, lapsed } ] }
+// GET /api/finance/available -> { months: [ { month, budget, imported, start, adjust, assigned, income, unassigned_spent, lapsed } ] }
 // What moves money in and out of Available each month; app/lib/fill.ts adds it up.
 routerAdd("GET", "/api/finance/available", (e) => {
   const lib = require(`${__hooks}/finance/lib.js`);

@@ -35,6 +35,15 @@ export function isPayrollLoan(d: Pick<Debt, "type">): boolean {
 }
 
 /**
+ * A credit card with no monthly payment is paid in full every month: it works like a debit
+ * card for the budget (the envelopes already paid for the spending), not like a loan with a
+ * payoff date. Giving a card a monthly payment treats it as a balance being paid down.
+ */
+export function isPaidMonthly(d: Pick<Debt, "type" | "minimum_payment">): boolean {
+  return d.type === "credit_card" && !(d.minimum_payment > 0);
+}
+
+/**
  * Months until one loan is paid off at a fixed monthly payment, with interest
  * compounding monthly. 0 if already paid; null if the payment never covers the
  * interest (or there is no payment).

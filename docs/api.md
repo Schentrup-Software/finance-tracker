@@ -384,6 +384,8 @@ gets an amount **added** or is **set** to an amount (topped up, or taken down, c
   the same step. What isn't put in an envelope stays in Available.
 - `adjust` (optional) corrects Available by that much in that month (`budgets.available_adjust`), so the app's
   figure matches the bank.
+- `start: true` (optional) marks the month as where Available was counted from the bank
+  (`budgets.available_start`). A fill may send only `adjust` and `start`, with no envelopes.
 
 Returns the saved `fills` record. `POST /api/fills/{id}/undo` takes a fill's money back out of its envelopes and
 deletes it; income it saved stays.
@@ -391,14 +393,15 @@ deletes it; income it saved stays.
 `GET /api/finance/available` returns, per month, what moved money in or out of Available:
 
 ```json
-{ "months": [ { "month": "2026-12", "budget": true, "imported": false, "adjust": 12383.88,
+{ "months": [ { "month": "2026-12", "budget": true, "imported": false, "start": true, "adjust": 12383.88,
   "assigned": 9431, "income": 0, "unassigned_spent": 0, "lapsed": 0 } ] }
 ```
 
 Available = the sum, from the first budget after the last imported month, of `adjust + income − assigned −
 unassigned_spent`, plus `lapsed` for months that are over (what monthly envelopes that don't roll over had
 left goes back to Available when the month ends). `income` and `unassigned_spent` are transactions with no
-envelope. (`availableNow` in `app/lib/fill.ts`.)
+envelope. (`availableNow` in `app/lib/fill.ts`.) Until a month from there on has `start` or a non-zero `adjust`,
+the count started from $0 rather than from the bank, so the app asks for the bank figure instead of showing it.
 
 ## SimpleFIN Bridge (bank balances and transactions)
 
@@ -599,6 +602,7 @@ Superuser-only through the collection API (and `token_hash` is hidden); use `/ap
 | `planned_income` | number | Expected take-home pay (no longer shown in the app; fills use Available) |
 | `notes` | text | |
 | `available_adjust` | number | Corrections to Available made this month so it matches the bank (set by `POST /api/fills`) |
+| `available_start` | bool | Available was counted from the bank in this month (set by `POST /api/fills` with `start`) |
 | `imported` | bool | Created by an import. A new month copies envelope amounts from the last month that wasn't imported |
 
 ### `allocations` — how much goes in each envelope for a month

@@ -185,6 +185,8 @@ export interface SaveFill {
   income?: { amount: number; payee: string; earner: string };
   /** A correction to Available, so it matches the bank. */
   adjust?: number;
+  /** This fill gives the bank figure Available is counted from. */
+  start?: boolean;
   lines: FillLine[];
 }
 

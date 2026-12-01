@@ -72,7 +72,7 @@ test("budget: make starter envelopes, fill them from what's in the bank, and spe
   await expect(page.getByRole("heading", { name: "Fill envelopes" })).toBeVisible();
 
   // The first fill asks what's in the bank; filling Groceries with $600 leaves $4,400 available.
-  await page.getByLabel("How much is in the bank for your envelopes?").fill("5000");
+  await page.getByLabel("How much money isn't in an envelope yet?").fill("5000");
   await page.getByLabel("Groceries amount").pressSequentially("600");
   await expect(page.getByTestId("still-available")).toHaveText("$4,400.00");
   await expect(page.getByTestId("filled-monthly")).toHaveText("1");
@@ -171,6 +171,12 @@ test("debts: each loan has its own payoff date, payments lower the balance", asy
   await addDebt("Car loan", "auto", "14200", "6.9", "380");
   await addDebt("Visa", "credit_card", "1850", "22.9", "55");
   await addDebt("Home mortgage", "mortgage", "245000", "3.25", "1650");
+  // A card paid in full every month (no monthly payment) isn't a loan: no payoff date.
+  await addDebt("Everyday card", "credit_card", "640", "0", "0");
+  const everyday = page.locator("div.chunk", { has: page.getByRole("heading", { name: "Everyday card" }) });
+  await expect(page.getByRole("heading", { name: "Credit cards paid in full" })).toBeVisible();
+  await expect(everyday.getByText("paid in full each month")).toBeVisible();
+  await expect(everyday.getByText(/payoff date/)).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "The house" })).toBeVisible();
   await expect(page.getByText(/paid off \w+ \d{4}/).first()).toBeVisible();
@@ -208,8 +214,8 @@ test("assets: link a mortgage to the house and see equity", async ({ page }) => 
   await addAsset("Baseball cards", "collectible", "2300");
 
   await expect(page.getByText("$140,000")).toBeVisible(); // house equity
-  // 524,200 assets - (1,500 + 14,200 + 245,000) debts
-  await expect(page.getByText("$263,500").first()).toBeVisible();
+  // 524,200 assets - (1,500 + 14,200 + 245,000 + 640) debts
+  await expect(page.getByText("$262,860").first()).toBeVisible();
   await shot(page, "04-assets");
 });
 

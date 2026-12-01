@@ -46,6 +46,8 @@ export interface Budget extends BaseRecord {
   imported: boolean;
   /** A correction to Available (money outside the envelopes) made this month, to match the bank. */
   available_adjust: number;
+  /** Available was counted from the bank in this month (a first fill). */
+  available_start: boolean;
 }
 
 export type FillMode = "add" | "set";
