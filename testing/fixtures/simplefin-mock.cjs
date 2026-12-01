@@ -8,6 +8,8 @@
 // GET /requests lists the /accounts queries it was sent, for checking the start date.
 // Pending transactions are sent only with pending=1, as the Bridge does. POST /settle posts the
 // pending coffee under a new id with a tip added ($5.00 becomes $6.25), as many banks do.
+// POST /slow?seconds=N makes /accounts wait N seconds before answering (0 turns it off), like a
+// Bridge stuck on a slow bank; start PocketBase with SIMPLEFIN_TIMEOUT_SECONDS=5 to see the timeout.
 
 const http = require("node:http");
 
@@ -17,6 +19,7 @@ const PASS = "s3cret";
 const claimed = new Set();
 const requests = [];
 let settled = false;
+let slowSeconds = 0;
 
 const DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -83,7 +86,12 @@ http.createServer((req, res) => {
     if (url.searchParams.get("pending") !== "1") {
       for (const a of body.accounts) if (a.transactions) a.transactions = a.transactions.filter((t) => !t.pending);
     }
+    if (slowSeconds > 0) return setTimeout(() => send(res, 200, body), slowSeconds * 1000);
     return send(res, 200, body);
+  }
+  if (req.method === "POST" && url.pathname === "/slow") {
+    slowSeconds = Math.max(0, Number(url.searchParams.get("seconds")) || 0);
+    return send(res, 200, { seconds: slowSeconds });
   }
   if (url.pathname === "/requests") return send(res, 200, requests);
   if (req.method === "POST" && url.pathname === "/settle") {

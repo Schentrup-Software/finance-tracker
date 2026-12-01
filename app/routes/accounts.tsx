@@ -303,7 +303,7 @@ function ConnectionCard({ connection, accounts, assets, debts, minute, onChange 
   }
 
   async function pullNow() {
-    setBusy("Pulling…");
+    setBusy("Pulling… this can take a few minutes");
     setError(null);
     setResult(null);
     try {

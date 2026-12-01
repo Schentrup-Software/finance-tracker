@@ -432,7 +432,12 @@ How a pull works:
   person was when they connected) and the instance's own minute. The minute is picked at random
   the first time the server starts and kept in `pb_data/simplefin_minute`, so instances spread
   out over the hour and away from the top of it (`SIMPLEFIN_MINUTE` overrides it). A server
-  that was off in the morning catches up within the hour once a day has gone by.
+  that was off in the morning catches up within the hour once a day has gone by. A morning
+  pull that fails is tried again each hour for the next three hours.
+- The server waits up to 4 minutes for the Bridge, which can be slow while it checks the banks
+  (`SIMPLEFIN_TIMEOUT_SECONDS` changes this, 5 to 285). A request that times out isn't repeated
+  straight away, since each one counts against the Bridge's daily quota; a connection dropped
+  quickly is tried once more. `POST /api/simplefin/{id}/sync` can take that long to answer.
 - It asks for transactions since the last pull less five days (banks post late), or the first
   time since the account's `sync_from` day; never more than 89 days back (the Bridge's limit).
   It also asks for pending transactions (`pending=1`), and reaches back far enough to cover the
