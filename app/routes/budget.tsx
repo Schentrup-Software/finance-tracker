@@ -211,7 +211,6 @@ export default function BudgetPage() {
       ) : summary && (
         <>
           <SummaryRow summary={summary} available={available} onFill={openFill} />
-          <FillList fills={data.fills} envelopes={data.envelopes} onUndone={reload} />
           {waiting > 0 && (
             <div className="tray mt-2 flex flex-wrap items-center justify-between gap-3 px-5 py-4 font-semibold">
               <span>
@@ -231,7 +230,6 @@ export default function BudgetPage() {
                   <Icon name={reordering ? "check" : "grip"} className="h-5 w-5" /> {reordering ? "Done" : "Reorder"}
                 </Button>
               )}
-              <Button small color="butter" onClick={openFill}><Icon name="cash" className="h-5 w-5" /> Fill envelopes</Button>
               <Button small color="mint" onClick={() => setAdding("expense")}><Icon name="plus" className="h-5 w-5" /> Transaction</Button>
             </div>
           }>Envelopes</SectionTitle>
@@ -252,14 +250,15 @@ export default function BudgetPage() {
               onReorder={(ids) => saveOrder("annual", ids)} onOpen={setOpenEnvelope} />
           )}
 
+          <NeedsEnvelopeList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
+          <ActivityList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
+          <FillList fills={data.fills} envelopes={data.envelopes} onUndone={reload} />
+
           <div className="mt-4 text-right">
             <button className="btn-ghost text-sm" onClick={() => setImporting(true)}>
               <Icon name="plus" className="h-4 w-4" /> Import history from a spreadsheet
             </button>
           </div>
-
-          <NeedsEnvelopeList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
-          <ActivityList data={data} summary={summary} vendors={vendors} docs={docs} onOpen={setDetails} />
         </>
       )}
       </>
