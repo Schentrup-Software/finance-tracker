@@ -2,10 +2,11 @@
 
 import pb, { POCKETBASE_URL } from "./pocketbaseClient";
 import type {
-  Allocation, Asset, BaseRecord, Budget, Debt, DebtPayment, Draft, Earner, Envelope, Paystub, PaystubLine, SimplefinAccount,
+  Allocation, Asset, BaseRecord, Budget, Debt, DebtPayment, Draft, Earner, Envelope, Fill, FillLine, Paystub, PaystubLine, SimplefinAccount,
   SimplefinConnection, TaxDocument, TaxYear, Transaction, Vendor,
 } from "./types";
 import { transferAllocations } from "~/lib/budget";
+import type { AvailableMonth } from "~/lib/fill";
 import { monthRange } from "~/lib/dates";
 import { round2 } from "~/lib/money";
 
@@ -75,7 +76,7 @@ type Name =
   | "debts" | "debt_payments" | "assets"
   | "earners" | "paystubs" | "paystub_lines"
   | "vendors" | "tax_documents" | "tax_years"
-  | "simplefin_connections" | "simplefin_accounts";
+  | "simplefin_connections" | "simplefin_accounts" | "fills";
 
 function list<T>(name: Name, options: { filter?: string; sort?: string } = {}) {
   return pb.collection(name).getFullList<T>({ batch: 500, ...options });
@@ -129,6 +130,8 @@ export interface MonthData {
   carried: Record<string, number>;
   /** Per envelope: spent so far this calendar year, through the end of the month. */
   yearSpent: Record<string, number>;
+  /** The month's fills, newest first. */
+  fills: Fill[];
 }
 
 export async function loadMonth(month: string): Promise<MonthData> {
@@ -144,17 +147,62 @@ export async function loadMonth(month: string): Promise<MonthData> {
       `/api/finance/balances?month=${month}`, { method: "GET" }),
   ]);
   const budget = budgets[0] ?? null;
-  const allocations = budget
-    ? await list<Allocation>("allocations", { filter: pb.filter("budget = {:b}", { b: budget.id }) })
-    : [];
-  return { budget, envelopes, allocations, transactions, carried: balances.carried, yearSpent: balances.year_spent };
+  const [allocations, fills] = budget
+    ? await Promise.all([
+      list<Allocation>("allocations", { filter: pb.filter("budget = {:b}", { b: budget.id }) }),
+      list<Fill>("fills", { filter: pb.filter("budget = {:b}", { b: budget.id }), sort: "-date,-created" }),
+    ])
+    : [[], []];
+  return { budget, envelopes, allocations, transactions, carried: balances.carried, yearSpent: balances.year_spent, fills };
+}
+
+/** What each envelope got in the most recent earlier month that wasn't imported. */
+export async function lastMonthAmounts(month: string): Promise<Record<string, number>> {
+  const previous = await list<Budget>("budgets", {
+    filter: pb.filter("month < {:m} && imported = false", { m: month }),
+    sort: "-month",
+  });
+  if (!previous[0]) return {};
+  const allocs = await list<Allocation>("allocations", { filter: pb.filter("budget = {:b}", { b: previous[0].id }) });
+  const out: Record<string, number> = {};
+  for (const a of allocs) out[a.envelope] = round2((out[a.envelope] ?? 0) + a.amount);
+  return out;
+}
+
+/** Per month, what moved money in and out of Available (see availableNow in app/lib/fill.ts). */
+export async function loadAvailable(): Promise<AvailableMonth[]> {
+  return (await pb.send<{ months: AvailableMonth[] }>("/api/finance/available", { method: "GET" })).months;
+}
+
+export interface SaveFill {
+  month: string;
+  name: string;
+  /** YYYY-MM-DD */
+  date: string;
+  notes: string;
+  source: Fill["source"];
+  /** The new deposit, when filling from new income. */
+  income?: { amount: number; payee: string; earner: string };
+  /** A correction to Available, so it matches the bank. */
+  adjust?: number;
+  lines: FillLine[];
+}
+
+/** Saves a fill: the envelopes, the new income and any correction to Available, all or nothing. */
+export function saveFill(fill: SaveFill) {
+  return pb.send<Fill>("/api/fills", { method: "POST", body: fill });
+}
+
+/** Takes a fill's money back out of its envelopes. Income it saved stays. */
+export function undoFill(id: string) {
+  return pb.send<{ ok: boolean }>(`/api/fills/${id}/undo`, { method: "POST" });
 }
 
 /**
  * Creates the budget for a month. Envelope amounts are copied from the most
  * recent earlier month that has a budget, or from each envelope's default.
  */
-export async function startMonth(month: string, plannedIncome?: number): Promise<Budget> {
+export async function startMonth(month: string, plannedIncome?: number, copyAmounts = true): Promise<Budget> {
   const previous = await list<Budget>("budgets", {
     filter: pb.filter("month < {:m}", { m: month }),
     sort: "-month",
@@ -169,6 +217,7 @@ export async function startMonth(month: string, plannedIncome?: number): Promise
     month,
     planned_income: plannedIncome ?? last?.planned_income ?? 0,
   });
+  if (!copyAmounts) return budget;
   // An imported month's allocations are transfers, not a plan: start from the usual amounts.
   const fromLast = new Map<string, number>(last?.imported ? [] : lastAlloc.map((a) => [a.envelope, Math.max(0, a.amount)]));
   await Promise.all(

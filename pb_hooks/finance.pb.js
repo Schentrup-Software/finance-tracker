@@ -391,6 +391,25 @@ routerAdd("GET", "/api/finance/balances", (e) => {
   return e.json(200, lib.envelopeBalances(e.app, lib.householdOf(e.auth), month));
 }, $apis.requireAuth("users"));
 
+// GET /api/finance/available -> { months: [ { month, budget, imported, adjust, assigned, income, unassigned_spent, lapsed } ] }
+// What moves money in and out of Available each month; app/lib/fill.ts adds it up.
+routerAdd("GET", "/api/finance/available", (e) => {
+  const lib = require(`${__hooks}/finance/lib.js`);
+  return e.json(200, { months: lib.availableMonths(e.app, lib.householdOf(e.auth)) });
+}, $apis.requireAuth("users"));
+
+// POST /api/fills  { month, name, date, notes, source, income?, adjust?, lines: [ { envelope, mode, amount, added } ] }
+routerAdd("POST", "/api/fills", (e) => {
+  const lib = require(`${__hooks}/finance/lib.js`);
+  return e.json(200, lib.saveFill(e.app, lib.householdOf(e.auth), e.requestInfo().body));
+}, $apis.requireAuth("users"));
+
+// POST /api/fills/{id}/undo: takes the fill's money back out of its envelopes.
+routerAdd("POST", "/api/fills/{id}/undo", (e) => {
+  const lib = require(`${__hooks}/finance/lib.js`);
+  return e.json(200, lib.undoFill(e.app, lib.householdOf(e.auth), e.request.pathValue("id")));
+}, $apis.requireAuth("users"));
+
 // POST /api/import/budgets  { "months": [ { month, planned_income, allocations: [ { envelope_external_id, amount } ] } ] }
 routerAdd("POST", "/api/import/budgets", (e) => {
   const lib = require(`${__hooks}/finance/lib.js`);

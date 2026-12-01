@@ -356,6 +356,50 @@ then saves it with calls you can also use from n8n:
    the account that paid), then `POST /api/sync/debts` again to set each card's balance as of
    the file's last day, since the payments lowered it.
 
+## Filling envelopes and Available
+
+The budget is filled the way Goodbudget does it: money comes out of **Available** (cash in the bank that
+isn't in an envelope yet, such as last month's paychecks) or out of a new deposit, and each envelope either
+gets an amount **added** or is **set** to an amount (topped up, or taken down, counting what's already in it).
+
+`POST /api/fills` saves one fill, all or nothing:
+
+```json
+{
+  "month": "2026-12", "name": "December fill", "date": "2026-12-01", "notes": "",
+  "source": "available",
+  "adjust": 12383.88,
+  "lines": [
+    { "envelope": "<envelope id>", "mode": "add", "amount": 800, "added": 800 },
+    { "envelope": "<envelope id>", "mode": "set", "amount": 200, "added": 48.36 }
+  ]
+}
+```
+
+- `added` is what goes in. For `set` it's `amount` minus the envelope's balance (negative takes money back
+  out to Available). It's added to the envelope's allocation for the month; the month's budget is made if
+  there isn't one yet.
+- `source: "income"` with `"income": { "amount": 2500, "payee": "Acme payroll", "earner": "<earner id>" }`
+  saves that deposit as an income transaction (dated `date`, no envelope; paycheck matching runs as usual) in
+  the same step. What isn't put in an envelope stays in Available.
+- `adjust` (optional) corrects Available by that much in that month (`budgets.available_adjust`), so the app's
+  figure matches the bank.
+
+Returns the saved `fills` record. `POST /api/fills/{id}/undo` takes a fill's money back out of its envelopes and
+deletes it; income it saved stays.
+
+`GET /api/finance/available` returns, per month, what moved money in or out of Available:
+
+```json
+{ "months": [ { "month": "2026-12", "budget": true, "imported": false, "adjust": 12383.88,
+  "assigned": 9431, "income": 0, "unassigned_spent": 0, "lapsed": 0 } ] }
+```
+
+Available = the sum, from the first budget after the last imported month, of `adjust + income − assigned −
+unassigned_spent`, plus `lapsed` for months that are over (what monthly envelopes that don't roll over had
+left goes back to Available when the month ends). `income` and `unassigned_spent` are transactions with no
+envelope. (`availableNow` in `app/lib/fill.ts`.)
+
 ## SimpleFIN Bridge (bank balances and transactions)
 
 The **Bank accounts** page (the bank button at the top) is also the first onboarding step: until a
@@ -547,8 +591,9 @@ Superuser-only through the collection API (and `token_hash` is hidden); use `/ap
 | Field | Type | |
 | --- | --- | --- |
 | `month` | text `YYYY-MM`, required | Unique per household |
-| `planned_income` | number | Expected take-home pay |
+| `planned_income` | number | Expected take-home pay (no longer shown in the app; fills use Available) |
 | `notes` | text | |
+| `available_adjust` | number | Corrections to Available made this month so it matches the bank (set by `POST /api/fills`) |
 | `imported` | bool | Created by an import. A new month copies envelope amounts from the last month that wasn't imported |
 
 ### `allocations` — how much goes in each envelope for a month
@@ -559,12 +604,27 @@ Superuser-only through the collection API (and `token_hash` is hidden); use `/ap
 | `envelope` | relation → envelopes, required | Unique per budget |
 | `amount` | number | Can be negative when envelope transfers moved money out that month |
 
-Left to budget = `planned_income` − sum of the month's allocations (aim for $0).
+A fill (`POST /api/fills`) adds to these. See [Filling envelopes and Available](#filling-envelopes-and-available).
 Envelope cash left = allocation (+ carried, for rollover envelopes) − the month's expenses.
 
 A **Transfer** in the app's Transaction window moves money between envelopes by lowering one envelope's
-allocation for the month and raising another's by the same amount, so left to budget doesn't change. There's no
+allocation for the month and raising another's by the same amount, so Available doesn't change. There's no
 transaction record for it. To do the same from n8n, update both allocations.
+
+### `fills` — "Fill envelopes" saves (read only)
+
+Written only by `POST /api/fills` and removed by `POST /api/fills/{id}/undo`.
+
+| Field | Type | |
+| --- | --- | --- |
+| `budget` | relation → budgets | The month it filled |
+| `name` | text | e.g. "December fill" |
+| `date` | date | |
+| `notes` | text | |
+| `source` | `available` or `income` | Where the money came from |
+| `transaction` | relation → transactions | The income saved with it, if any |
+| `lines` | JSON | `[{ envelope, mode, amount, added }]`, envelopes that got (or gave back) money |
+| `total` | number | Sum of `added` |
 
 ### `transactions` — money out of an envelope, or money in
 

@@ -44,6 +44,32 @@ export interface Budget extends BaseRecord {
   notes: string;
   /** Came from an import: its allocations are transfers, not a plan to copy forward. */
   imported: boolean;
+  /** A correction to Available (money outside the envelopes) made this month, to match the bank. */
+  available_adjust: number;
+}
+
+export type FillMode = "add" | "set";
+
+export interface FillLine {
+  envelope: string;
+  /** "add" puts `amount` in; "set" tops the envelope up (or down) to `amount`. */
+  mode: FillMode;
+  amount: number;
+  /** What actually went in: for "set", `amount` minus the balance at the time. */
+  added: number;
+}
+
+/** One "Fill envelopes" save. Written only through POST /api/fills (and undone by /api/fills/{id}/undo). */
+export interface Fill extends BaseRecord {
+  budget: string;
+  name: string;
+  date: string;
+  notes: string;
+  /** Money already outside the envelopes, or a new deposit saved with the fill. */
+  source: "available" | "income";
+  transaction: string;
+  lines: FillLine[] | null;
+  total: number;
 }
 
 export interface Allocation extends BaseRecord {
