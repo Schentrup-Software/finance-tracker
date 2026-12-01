@@ -2,14 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
   createEnvelope, createTransaction, transferBetweenEnvelopes, listEarners, listWaitingDeposits, deleteEnvelope, deleteTransaction, errorMessage, fromPbDate,
-  listTaxDocuments, listVendors, loadMonth, setAllocation, startMonth, subscribeAll, toPbDate, updateBudget, updateEnvelope,
+  listTaxDocuments, listVendors, loadAvailable, loadMonth, setAllocation, startMonth, subscribeAll, toPbDate, undoFill, updateEnvelope,
   type MonthData,
 } from "~/backend/api";
 import {
-  ENVELOPE_GROUPS, TAX_CATEGORIES, type Color, type Earner, type Envelope, type EnvelopeGroup, type TaxCategory,
+  ENVELOPE_GROUPS, TAX_CATEGORIES, type Color, type Earner, type Envelope, type EnvelopeGroup, type Fill, type TaxCategory,
   type TaxDocument, type Transaction, type Vendor,
 } from "~/backend/types";
 import { EnvelopeArt } from "~/components/EnvelopeArt";
+import { FillEnvelopes } from "~/components/FillEnvelopes";
 import { FinishSetup } from "~/components/FinishSetup";
 import { ImportHistory } from "~/components/ImportHistory";
 import { Paychecks } from "~/components/Paychecks";
@@ -22,6 +23,7 @@ import {
 } from "~/components/ui";
 import { GROUP_LABELS, STARTER_ENVELOPES, compareEnvelopes, isAnnual, reorder, sortUpdates, monthLeftShare, monthlyToGoal, summarize, type EnvelopeSummary } from "~/lib/budget";
 import { monthLabel, monthOf, nextMonth, shortDate, todayISO } from "~/lib/dates";
+import { availableNow, type AvailableMonth } from "~/lib/fill";
 import { money, parseMoney } from "~/lib/money";
 import { TAX_CATEGORY_EMOJI, TAX_CATEGORY_LABELS, taxRows, type TaxRow } from "~/lib/tax";
 
@@ -41,23 +43,27 @@ export default function BudgetPage() {
   const [params, setParams] = useSearchParams();
   const month = /^\d{4}-\d{2}$/.test(params.get("month") ?? "") ? params.get("month")! : monthOf();
   const view: View = VIEWS.some((v) => v.key === params.get("view")) ? (params.get("view") as View) : "envelopes";
-  const go = (m: string, v: View) => setParams({
-    ...(m === monthOf() ? {} : { month: m }), ...(v === "envelopes" ? {} : { view: v }),
-  }, { replace: true });
+  const filling = params.get("fill") === "1";
+  const go = (m: string, v: View, fill = false) => setParams({
+    ...(m === monthOf() ? {} : { month: m }), ...(v === "envelopes" ? {} : { view: v }), ...(fill ? { fill: "1" } : {}),
+  }, { replace: !fill && !filling });
+  const openFill = () => go(month, "envelopes", true);
   const setMonth = (m: string) => go(m, view);
 
   const [data, setData] = useState<MonthData | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [docs, setDocs] = useState<TaxDocument[]>([]);
   const [waiting, setWaiting] = useState(0);
+  const [availableRows, setAvailableRows] = useState<AvailableMonth[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      const [d, v, td, w] = await Promise.all([
-        loadMonth(month), listVendors(), listTaxDocuments(Number(month.slice(0, 4))), listWaitingDeposits(),
+      const [d, v, td, w, a] = await Promise.all([
+        loadMonth(month), listVendors(), listTaxDocuments(Number(month.slice(0, 4))), listWaitingDeposits(), loadAvailable(),
       ]);
       setData(d);
+      setAvailableRows(a);
       setVendors(v);
       setDocs(td);
       setWaiting(w.length);
@@ -72,7 +78,8 @@ export default function BudgetPage() {
     reload();
   }, [reload]);
 
-  useEffect(() => subscribeAll(["envelopes", "budgets", "allocations", "transactions", "vendors", "paystubs"], reload), [reload]);
+  useEffect(() => subscribeAll(["envelopes", "budgets", "allocations", "transactions", "vendors", "paystubs", "fills"], reload), [reload]);
+  const available = useMemo(() => availableNow(availableRows, monthOf()), [availableRows]);
 
   const summary = useMemo(
     () => data && summarize(data.envelopes, data.allocations, data.transactions, data.carried,
@@ -83,7 +90,6 @@ export default function BudgetPage() {
   const [openEnvelope, setOpenEnvelope] = useState<string | null>(null);
   const [editing, setEditing] = useState<Envelope | "new" | null>(null);
   const [adding, setAdding] = useState<TransactionTab | null>(null);
-  const [editIncome, setEditIncome] = useState(false);
   const [importing, setImporting] = useState(false);
   // Bumped when a budget is started by hand, so onboarding can finish SimpleFIN's setup.
   const [budgetStarted, setBudgetStarted] = useState(0);
@@ -128,6 +134,13 @@ export default function BudgetPage() {
     });
   }
   const selected = summary?.envelopes.find((e) => e.envelope.id === openEnvelope) ?? null;
+
+  if (filling) {
+    return (
+      <FillEnvelopes key={month} month={month} onCancel={() => go(month, "envelopes")}
+        onDone={(m) => { go(m, "envelopes"); reload(); setBudgetStarted((n) => n + 1); }} />
+    );
+  }
 
   return (
     <div>
@@ -187,15 +200,18 @@ export default function BudgetPage() {
       {!data ? (
         <div className="py-20 text-center text-5xl"><span className="bob inline-block">✉️</span></div>
       ) : !data.budget ? (
-        <StartMonth month={month} hasEnvelopes={data.envelopes.some((e) => !e.archived)} onStarted={() => { reload(); setBudgetStarted((n) => n + 1); }}
-          onImport={() => setImporting(true)} />
+        <StartMonth month={month} hasEnvelopes={data.envelopes.some((e) => !e.archived)} available={available}
+          onStarted={() => { reload(); setBudgetStarted((n) => n + 1); }}
+          onFill={openFill} onEnvelopesMade={reload} onImport={() => setImporting(true)} />
       ) : summary && view === "income" ? (
         <>
-          <SummaryRow summary={summary} imported={!!data.budget.imported} onEditIncome={() => setEditIncome(true)} />
+          <SummaryRow summary={summary} available={available} onFill={openFill} />
           <Paychecks month={month} onAddIncome={() => setAdding("income")} />
         </>
       ) : summary && (
         <>
+          <SummaryRow summary={summary} available={available} onFill={openFill} />
+          <FillList fills={data.fills} envelopes={data.envelopes} onUndone={reload} />
           {waiting > 0 && (
             <div className="tray mt-2 flex flex-wrap items-center justify-between gap-3 px-5 py-4 font-semibold">
               <span>
@@ -215,6 +231,7 @@ export default function BudgetPage() {
                   <Icon name={reordering ? "check" : "grip"} className="h-5 w-5" /> {reordering ? "Done" : "Reorder"}
                 </Button>
               )}
+              <Button small color="butter" onClick={openFill}><Icon name="cash" className="h-5 w-5" /> Fill envelopes</Button>
               <Button small color="mint" onClick={() => setAdding("expense")}><Icon name="plus" className="h-5 w-5" /> Transaction</Button>
             </div>
           }>Envelopes</SectionTitle>
@@ -273,35 +290,26 @@ export default function BudgetPage() {
       <ImportHistory open={importing} onClose={() => setImporting(false)}
         onDone={reload} />
 
-      {data?.budget && (
-        <IncomeForm open={editIncome} budgetId={data.budget.id} value={data.budget.planned_income}
-          onClose={() => setEditIncome(false)} onSaved={reload} />
-      )}
     </div>
   );
 }
 
 // ---------- Starting a month ----------
 
-function StartMonth({ month, hasEnvelopes, onStarted, onImport }: {
-  month: string; hasEnvelopes: boolean; onStarted: () => void; onImport: () => void;
+function StartMonth({ month, hasEnvelopes, available, onStarted, onFill, onEnvelopesMade, onImport }: {
+  month: string; hasEnvelopes: boolean; available: { amount: number; since: string | null };
+  onStarted: () => void; onFill: () => void; onEnvelopesMade: () => void; onImport: () => void;
 }) {
-  const [income, setIncome] = useState("");
-  const [starters, setStarters] = useState(!hasEnvelopes);
+  const [starters, setStarters] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function start(e: React.FormEvent) {
-    e.preventDefault();
+  async function run(job: () => Promise<unknown>, then: () => void) {
     setBusy(true);
     setError(null);
     try {
-      if (starters && !hasEnvelopes) {
-        let i = 0;
-        for (const s of STARTER_ENVELOPES) await createEnvelope({ ...s, sort: i++, default_amount: 0 });
-      }
-      await startMonth(month, income === "" ? undefined : parseMoney(income));
-      onStarted();
+      await job();
+      then();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -309,59 +317,83 @@ function StartMonth({ month, hasEnvelopes, onStarted, onImport }: {
     }
   }
 
+  if (!hasEnvelopes) {
+    return (
+      <Card color="butter" className="pop-in mx-auto mt-4 max-w-xl p-8 text-center">
+        <div className="bob text-6xl" aria-hidden="true">✉️</div>
+        <h3 className="mt-3 text-2xl font-black">Make your envelopes</h3>
+        <p className="mt-2 font-semibold opacity-80">
+          An envelope for each thing you spend cash on. Then fill them with the money you have.
+        </p>
+        <div className="mx-auto mt-6 max-w-xs space-y-4 text-left">
+          <Toggle label="Add starter envelopes" checked={starters} onChange={setStarters}
+            hint="Giving, Emergency Fund, Housing, Utilities, Groceries, Restaurants, Gas, Fun Money" />
+          <ErrorNote message={error} />
+          <button className="btn c-mint w-full" disabled={busy} onClick={() => run(async () => {
+            if (starters) {
+              let i = 0;
+              for (const s of STARTER_ENVELOPES) await createEnvelope({ ...s, sort: i++, default_amount: 0 });
+              await onEnvelopesMade();
+            } else {
+              await startMonth(month, 0, false);
+            }
+          }, starters ? () => {} : onStarted)}>
+            {busy ? "Setting up…" : starters ? "Make envelopes" : "Start with no envelopes"}
+          </button>
+        </div>
+        <button className="btn-ghost mt-4 text-sm" onClick={onImport}>Or import your history from a spreadsheet</button>
+      </Card>
+    );
+  }
+
   return (
     <Card color="butter" className="pop-in mx-auto mt-4 max-w-xl p-8 text-center">
       <div className="bob text-6xl" aria-hidden="true">✉️</div>
-      <h3 className="mt-3 text-2xl font-black">Plan {monthLabel(month)}</h3>
+      <h3 className="mt-3 text-2xl font-black">Fill {monthLabel(month)}</h3>
       <p className="mt-2 font-semibold opacity-80">
-        Write down what you expect to bring home, then give every dollar a job in an envelope.
-        {hasEnvelopes && " Envelope amounts start from your last budget."}
+        Put the money you already have into each envelope: add your usual amount, a different one,
+        or top an envelope up to its budget.
       </p>
-      <form onSubmit={start} className="mx-auto mt-6 max-w-xs space-y-4 text-left">
-        <MoneyInput label="Expected take-home pay" placeholder={hasEnvelopes ? "Same as last month" : "0"}
-          value={income} onChange={(e) => setIncome(e.target.value)} />
-        {!hasEnvelopes && (
-          <Toggle label="Add starter envelopes" checked={starters} onChange={setStarters}
-            hint="Giving, Emergency Fund, Housing, Utilities, Groceries, Restaurants, Gas, Fun Money" />
-        )}
-        <ErrorNote message={error} />
-        <button className="btn c-mint w-full" disabled={busy}>{busy ? "Setting up…" : "Start budget"}</button>
-      </form>
-      {!hasEnvelopes && (
-        <button className="btn-ghost mt-4 text-sm" onClick={onImport}>Or import your history from a spreadsheet</button>
+      {available.since && (
+        <p className="mt-3 font-extrabold">
+          <span className="num">{money(available.amount, { cents: true })}</span> is available to fill.
+        </p>
       )}
+      <ErrorNote message={error} />
+      <div className="mx-auto mt-6 max-w-xs space-y-3">
+        <button className="btn c-mint w-full" onClick={onFill} disabled={busy}>
+          <Icon name="cash" className="h-5 w-5" /> Fill envelopes
+        </button>
+        <button className="btn-ghost w-full text-sm" disabled={busy} onClick={() => run(() => startMonth(month, 0, false), onStarted)}>
+          Start the month empty
+        </button>
+      </div>
     </Card>
   );
 }
 
 // ---------- Summary ----------
 
-function SummaryRow({ summary, imported, onEditIncome }: {
-  summary: ReturnType<typeof summarize>; imported: boolean; onEditIncome: () => void;
+function SummaryRow({ summary, available, onFill }: {
+  summary: ReturnType<typeof summarize>; available: { amount: number; since: string | null }; onFill: () => void;
 }) {
-  const left = summary.leftToBudget;
-  const leftColor: Color | "white" = imported ? "white" : left === 0 ? "mint" : left > 0 ? "butter" : "coral";
-  const leftHint = left === 0
-    ? "Every dollar has a job! 🎉"
-    : left > 0 ? "still needs a job" : "more than you make. Trim an envelope.";
-  // An imported month only knows envelope transfers, not fills, so totals of what was
-  // put in would mislead: show spending on its own.
-  const compare = !imported && summary.monthlyAssigned > 0;
+  const a = available.amount;
+  const availColor: Color | "white" = !available.since ? "white" : a === 0 ? "mint" : a > 0 ? "butter" : "coral";
+  const compare = summary.monthlyAssigned > 0;
 
   return (
     <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-3">
-      <Card color="sky" className="pop-in chunk-press p-6" style={{ ["--i" as any]: 0 }} onClick={onEditIncome}
-        role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onEditIncome()}>
-        <Stat label="Income plan" value={money(summary.plannedIncome)}
-          hint={<>{money(summary.receivedIncome)} received so far <Icon name="edit" className="ml-1 h-4 w-4 align-[-2px]" /></>} />
-      </Card>
-      <Card color={leftColor} className="pop-in p-6" style={{ ["--i" as any]: 1 }}>
-        {imported ? (
-          <Stat label="Left to budget" value="—"
-            hint="Imported month. The spreadsheet didn't say how much went into each envelope, so this can't be worked out." />
+      <Card color={availColor} className="pop-in chunk-press p-6" style={{ ["--i" as any]: 0 }} onClick={onFill}
+        role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onFill()} data-testid="available-card">
+        {available.since ? (
+          <Stat label={a < 0 ? "Over-filled" : "Available"} value={money(Math.abs(a))}
+            hint={<>{a === 0 ? "Every dollar has a job! 🎉" : a > 0 ? "not in an envelope yet" : "more in envelopes than you have"} · Fill <Icon name="right" className="h-4 w-4 align-[-3px]" /></>} />
         ) : (
-          <Stat label={left < 0 ? "Over budget" : "Left to budget"} value={money(Math.abs(left))} hint={leftHint} />
+          <Stat label="Available" value="—" hint={<>Tell the app what's in the bank on your first fill <Icon name="right" className="h-4 w-4 align-[-3px]" /></>} />
         )}
+      </Card>
+      <Card color="sky" className="pop-in p-6" style={{ ["--i" as any]: 1 }}>
+        <Stat label="Income" value={money(summary.receivedIncome)} hint="received this month · adds to Available" />
       </Card>
       <Card color="lilac" className="pop-in p-6" style={{ ["--i" as any]: 2 }}>
         <Stat label="Spent" value={money(summary.monthlySpent)}
@@ -373,6 +405,64 @@ function SummaryRow({ summary, imported, onEditIncome }: {
           <div className="mt-3"><Meter value={summary.monthlySpent / summary.monthlyAssigned} label="Spent of monthly envelopes" /></div>
         )}
       </Card>
+    </div>
+  );
+}
+
+/** This month's fills, with an undo for each. */
+function FillList({ fills, envelopes, onUndone }: { fills: Fill[]; envelopes: Envelope[]; onUndone: () => void }) {
+  const [armed, setArmed] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!fills.length) return null;
+  const names = new Map(envelopes.map((e) => [e.id, e.name]));
+  return (
+    <div className="tray mt-5 px-5 py-3">
+      <div className="text-sm font-extrabold uppercase tracking-wide opacity-70">Fills this month</div>
+      <ul>
+        {fills.map((f) => (
+          <li key={f.id} className="border-b-[3px] border-[rgba(var(--ink-rgb),.06)] py-2 last:border-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="w-14 text-xs font-extrabold opacity-70">{shortDate(f.date)}</span>
+              <button type="button" className="min-w-0 flex-1 truncate text-left font-bold hover:underline"
+                onClick={() => setOpen(open === f.id ? null : f.id)} aria-expanded={open === f.id}>
+                {f.name || "Fill"}
+                <span className="ml-2 text-xs font-extrabold opacity-60">
+                  {f.source === "income" ? "from new income" : "from Available"} · {(f.lines ?? []).length} envelope{(f.lines ?? []).length === 1 ? "" : "s"}
+                </span>
+              </button>
+              <span className="num font-black">{money(f.total, { cents: true })}</span>
+              <button type="button" className={cx("btn-ghost !px-3 !py-1 text-xs", armed === f.id && "c-coral !bg-coral")}
+                onClick={async () => {
+                  if (armed !== f.id) return setArmed(f.id);
+                  try {
+                    await undoFill(f.id);
+                    setArmed(null);
+                    onUndone();
+                  } catch (err) {
+                    setError(errorMessage(err));
+                  }
+                }}>
+                {armed === f.id ? "Tap again to undo" : "Undo"}
+              </button>
+            </div>
+            {open === f.id && (
+              <div className="mt-2 pl-[4.25rem] text-sm font-semibold">
+                <ul className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                  {(f.lines ?? []).map((l) => (
+                    <li key={l.envelope} className="flex justify-between gap-3">
+                      <span className="truncate">{names.get(l.envelope) ?? "Envelope"}{l.mode === "set" ? ` (set to ${money(l.amount, { cents: true })})` : ""}</span>
+                      <span className="num">{l.added < 0 ? "−" : "+"}{money(Math.abs(l.added), { cents: true })}</span>
+                    </li>
+                  ))}
+                </ul>
+                {f.notes && <p className="mt-1 opacity-75">{f.notes}</p>}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <ErrorNote message={error} />
     </div>
   );
 }
@@ -938,35 +1028,6 @@ function TransactionForm({ tab: openTab, summaries, budgetId, month, onClose, on
         <ErrorNote message={error} />
         <FormActions saving={busy} color={color}
           submitLabel={tab === "transfer" ? "Move money" : isIncome ? "Add income" : "Spend"} />
-      </form>
-    </Modal>
-  );
-}
-
-function IncomeForm({ open, budgetId, value, onClose, onSaved }: {
-  open: boolean; budgetId: string; value: number; onClose: () => void; onSaved: () => void;
-}) {
-  const [income, setIncome] = useState(String(value));
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (open) setIncome(String(value)); }, [open, value]);
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await updateBudget(budgetId, { planned_income: parseMoney(income) });
-      onSaved();
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
-  return (
-    <Modal open={open} title="Income plan" onClose={onClose} color="sky">
-      <form onSubmit={save} className="space-y-4">
-        <MoneyInput label="Expected take-home pay this month" value={income} onChange={(e) => setIncome(e.target.value)} />
-        <ErrorNote message={error} />
-        <FormActions color="sky" />
       </form>
     </Modal>
   );

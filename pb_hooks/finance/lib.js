@@ -1080,6 +1080,216 @@ function envelopeBalances(app, ownerId, month) {
   return { carried: carried, year_spent: yearSpent };
 }
 
+// ---------- Available (money outside the envelopes) and fills ----------
+
+/**
+ * Per month, what moves money in or out of "Available": income with no envelope, money put in
+ * envelopes (allocations), spending with no envelope, what a monthly envelope that doesn't roll
+ * over had left (it goes back to Available when the month ends) and corrections made by hand.
+ * app/lib/fill.ts adds these up; imported months are marked so it can start after them.
+ *   [{ month, budget, imported, adjust, assigned, income, unassigned_spent, lapsed }]
+ */
+function availableMonths(app, ownerId) {
+  const rows = {};
+  const row = (month) => rows[month] || (rows[month] = {
+    month: month, budget: false, imported: false, adjust: 0, assigned: 0, income: 0, unassigned_spent: 0, lapsed: 0,
+  });
+
+  const budgets = arrayOf(new DynamicModel({ month: "", imported: false, adjust: -0, assigned: -0 }));
+  app.db().newQuery(
+    "SELECT b.month AS month, b.imported AS imported, COALESCE(b.available_adjust, 0) AS adjust, " +
+    "COALESCE((SELECT SUM(a.amount) FROM allocations a WHERE a.budget = b.id), 0) AS assigned " +
+    "FROM budgets b WHERE b.owner = {:o}",
+  ).bind({ o: ownerId }).all(budgets);
+  for (const b of budgets) {
+    const r = row(b.month);
+    r.budget = true;
+    r.imported = !!b.imported;
+    r.adjust = b.adjust;
+    r.assigned = b.assigned;
+  }
+
+  const loose = arrayOf(new DynamicModel({ month: "", income: -0, spent: -0 }));
+  app.db().newQuery(
+    "SELECT substr(date, 1, 7) AS month, " +
+    "SUM(CASE WHEN kind = 'income' THEN amount ELSE 0 END) AS income, " +
+    "SUM(CASE WHEN kind = 'expense' THEN amount ELSE 0 END) AS spent " +
+    "FROM transactions WHERE owner = {:o} AND envelope = '' AND date != '' GROUP BY substr(date, 1, 7)",
+  ).bind({ o: ownerId }).all(loose);
+  for (const t of loose) {
+    const r = row(t.month);
+    r.income = t.income;
+    r.unassigned_spent = t.spent;
+  }
+
+  // Monthly envelopes that don't roll over: what each month ended with.
+  const plain = "SELECT id FROM envelopes WHERE owner = {:o} AND rollover = FALSE AND (period = '' OR period = 'monthly')";
+  const lapsedAlloc = arrayOf(new DynamicModel({ month: "", total: -0 }));
+  app.db().newQuery(
+    "SELECT b.month AS month, SUM(a.amount) AS total FROM allocations a JOIN budgets b ON b.id = a.budget " +
+    "WHERE b.owner = {:o} AND a.envelope IN (" + plain + ") GROUP BY b.month",
+  ).bind({ o: ownerId }).all(lapsedAlloc);
+  for (const a of lapsedAlloc) row(a.month).lapsed += a.total;
+  const lapsedTx = arrayOf(new DynamicModel({ month: "", total: -0 }));
+  app.db().newQuery(
+    "SELECT substr(date, 1, 7) AS month, SUM(CASE WHEN kind = 'income' THEN amount ELSE -amount END) AS total " +
+    "FROM transactions WHERE owner = {:o} AND envelope IN (" + plain + ") AND date != '' GROUP BY substr(date, 1, 7)",
+  ).bind({ o: ownerId }).all(lapsedTx);
+  for (const t of lapsedTx) row(t.month).lapsed += t.total;
+
+  const r2 = (n) => Math.round(n * 100) / 100;
+  return Object.keys(rows).sort().map((m) => {
+    const r = rows[m];
+    return {
+      month: r.month, budget: r.budget, imported: r.imported, adjust: r2(r.adjust), assigned: r2(r.assigned), income: r2(r.income),
+      unassigned_spent: r2(r.unassigned_spent), lapsed: r2(r.lapsed),
+    };
+  });
+}
+
+function findBudget(app, ownerId, month) {
+  try {
+    return app.findFirstRecordByFilter("budgets", "owner = {:o} && month = {:m}", { o: ownerId, m: month });
+  } catch (_) {
+    return null;
+  }
+}
+
+function fillJSON(rec) {
+  return {
+    id: rec.id, budget: rec.get("budget"), name: rec.get("name"), date: rec.getString("date"), notes: rec.get("notes"),
+    source: rec.get("source"), transaction: rec.get("transaction"), lines: jsonList(rec, "lines"), total: rec.getFloat("total"),
+    created: rec.getString("created"),
+  };
+}
+
+/**
+ * Saves a fill: puts each line's `added` into the envelope for the month (making the month's
+ * budget if there isn't one), saves the new income first when the fill is from new income, and
+ * applies a correction to Available. One transaction: it all saves or none of it does.
+ *
+ *   { month, name, date, notes, source: "available" | "income",
+ *     income?: { amount, payee, earner }, adjust?: number,
+ *     lines: [{ envelope, mode: "add" | "set", amount, added }] }
+ */
+function saveFill(app, ownerId, body) {
+  body = body || {};
+  const month = String(body.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw badRequest("Send a month like 2026-12.");
+  const source = body.source === "income" ? "income" : "available";
+  const day = String(body.date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw badRequest("Send a date like 2026-12-01.");
+  const lines = Array.isArray(body.lines) ? body.lines : [];
+  if (lines.length > 500) throw badRequest("Send at most 500 envelopes.");
+  const clean = [];
+  const seen = {};
+  for (const l of lines) {
+    const envelope = String((l && l.envelope) || "");
+    if (!envelope || seen[envelope]) throw badRequest("Each line needs a different envelope.");
+    seen[envelope] = true;
+    const added = Math.round((Number(l.added) || 0) * 100) / 100;
+    if (!Number.isFinite(added)) throw badRequest("Amounts must be numbers.");
+    clean.push({
+      envelope: envelope, mode: l.mode === "set" ? "set" : "add",
+      amount: Math.round((Number(l.amount) || 0) * 100) / 100, added: added,
+    });
+  }
+  const used = clean.filter((l) => l.added !== 0);
+  const adjust = Math.round((Number(body.adjust) || 0) * 100) / 100;
+  let income = null;
+  if (source === "income") {
+    const i = body.income || {};
+    const amount = Math.round((Number(i.amount) || 0) * 100) / 100;
+    if (!(amount > 0)) throw badRequest("Enter the new income's amount.");
+    income = { amount: amount, payee: String(i.payee || "").slice(0, 200), earner: String(i.earner || "") };
+  }
+  if (!used.length && !income && !adjust) throw badRequest("Put something in at least one envelope.");
+
+  let saved = null;
+  app.runInTransaction((tx) => {
+    for (const l of used) assertOwned(tx, "envelopes", l.envelope, ownerId);
+    if (income && income.earner) assertOwned(tx, "earners", income.earner, ownerId);
+
+    let budget = findBudget(tx, ownerId, month);
+    if (!budget) {
+      budget = new Record(tx.findCollectionByNameOrId("budgets"));
+      budget.set("owner", ownerId);
+      budget.set("month", month);
+      budget.set("planned_income", 0);
+    }
+    if (adjust) budget.set("available_adjust", Math.round((budget.getFloat("available_adjust") + adjust) * 100) / 100);
+    tx.save(budget);
+
+    let txId = "";
+    if (income) {
+      const t = new Record(tx.findCollectionByNameOrId("transactions"));
+      t.set("owner", ownerId);
+      t.set("kind", "income");
+      t.set("amount", income.amount);
+      t.set("payee", income.payee);
+      t.set("earner", income.earner);
+      t.set("date", day + " 12:00:00.000Z");
+      tx.save(t);
+      txId = t.id;
+    }
+
+    const allocations = tx.findCollectionByNameOrId("allocations");
+    for (const l of used) {
+      let rec = null;
+      try {
+        rec = tx.findFirstRecordByFilter("allocations", "budget = {:b} && envelope = {:e}", { b: budget.id, e: l.envelope });
+      } catch (_) {}
+      if (!rec) {
+        rec = new Record(allocations);
+        rec.set("owner", ownerId);
+        rec.set("budget", budget.id);
+        rec.set("envelope", l.envelope);
+        rec.set("amount", 0);
+      }
+      rec.set("amount", Math.round((rec.getFloat("amount") + l.added) * 100) / 100);
+      tx.save(rec);
+    }
+
+    const fill = new Record(tx.findCollectionByNameOrId("fills"));
+    fill.set("owner", ownerId);
+    fill.set("budget", budget.id);
+    fill.set("name", String(body.name || "").trim().slice(0, 120) || "Fill");
+    fill.set("date", day + " 12:00:00.000Z");
+    fill.set("notes", String(body.notes || "").slice(0, 2000));
+    fill.set("source", source);
+    fill.set("transaction", txId);
+    fill.set("lines", used);
+    fill.set("total", Math.round(used.reduce((s, l) => s + l.added, 0) * 100) / 100);
+    tx.save(fill);
+    saved = fillJSON(fill);
+  });
+  return saved;
+}
+
+/** Undoes a fill: takes what it put in back out of each envelope. New income it saved stays. */
+function undoFill(app, ownerId, id) {
+  app.runInTransaction((tx) => {
+    let fill;
+    try {
+      fill = tx.findRecordById("fills", id);
+    } catch (_) {
+      fill = null;
+    }
+    if (!fill || fill.get("owner") !== ownerId) throw new NotFoundError("That fill was not found.");
+    for (const l of jsonList(fill, "lines")) {
+      let rec = null;
+      try {
+        rec = tx.findFirstRecordByFilter("allocations", "budget = {:b} && envelope = {:e}", { b: fill.get("budget"), e: l.envelope });
+      } catch (_) {}
+      if (!rec) continue;
+      rec.set("amount", Math.round((rec.getFloat("amount") - (Number(l.added) || 0)) * 100) / 100);
+      tx.save(rec);
+    }
+    tx.delete(fill);
+  });
+  return { ok: true };
+}
+
 // ---------- Importing budget months ----------
 
 /**
@@ -1951,7 +2161,7 @@ module.exports = {
   applyVendor, backfillVendor, unmatchedStatements, mergeVendors,
   householdOf, requireHead, findMember,
   bearerOf, isApiToken, authWithApiToken, requireSession, listApiTokens, createApiToken, revokeApiToken,
-  envelopeBalances, importBudgets,
+  envelopeBalances, importBudgets, availableMonths, saveFill, undoFill,
   agentConfig, readPaystubWithAgent, adjustAssetValue, payDateOf,
   OWNED, SYNCABLE, upsert, adjustDebtBalance,
   setPaystubStatus, reconcilePaycheck, attachPaystub, detachPaystub, backfillPaystub, syncLinePayment, removeLinePayment,

@@ -65,18 +65,30 @@ async function signIn(page: Page) {
   await expect(page).toHaveURL(/\/budget/);
 }
 
-test("budget: start a month with starter envelopes, fund and spend", async ({ page }) => {
+test("budget: make starter envelopes, fill them from what's in the bank, and spend", async ({ page }) => {
   await signIn(page);
-  await page.getByLabel("Expected take-home pay").fill("5000");
-  await page.getByRole("button", { name: "Start budget" }).click();
-  await expect(page.getByRole("heading", { name: "Envelopes" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Groceries:/ })).toBeVisible();
+  await page.getByRole("button", { name: "Make envelopes" }).click();
+  await page.getByRole("button", { name: "Fill envelopes" }).click();
+  await expect(page.getByRole("heading", { name: "Fill envelopes" })).toBeVisible();
 
-  // Fund groceries with $600 and spend $120.45 from it.
+  // The first fill asks what's in the bank; filling Groceries with $600 leaves $4,400 available.
+  await page.getByLabel("How much is in the bank for your envelopes?").fill("5000");
+  await page.getByLabel("Groceries amount").pressSequentially("600");
+  await expect(page.getByTestId("still-available")).toHaveText("$4,400.00");
+  await expect(page.getByTestId("filled-monthly")).toHaveText("1");
+  // Set tops an envelope up to the amount: Gas is empty, so it adds the whole $50.
+  await page.getByRole("radiogroup", { name: "Gas: add or set" }).getByRole("radio", { name: "Set" }).click();
+  await page.getByLabel("Gas amount").fill("50");
+  await expect(page.getByTestId("still-available")).toHaveText("$4,350.00");
+  await page.getByLabel("Gas amount").fill("0");
+  await shot(page, "02-fill-envelopes");
+  await page.getByRole("button", { name: "Save fill" }).click();
+  await expect(page.getByRole("heading", { name: "Envelopes", exact: true })).toBeVisible();
+  await expect(page.getByText("Fills this month")).toBeVisible();
+
+  // Spend $120.45 from Groceries.
   await page.getByRole("button", { name: /^Groceries:/ }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel(/Put in for/).fill("600");
-  await dialog.getByLabel(/Put in for/).press("Enter");
   await dialog.getByLabel("Amount").fill("120.45");
   await dialog.getByLabel("Where").fill("Publix");
   await dialog.getByRole("button", { name: "Take cash out" }).click();
@@ -99,13 +111,13 @@ test("budget: start a month with starter envelopes, fund and spend", async ({ pa
   await expect(page.getByRole("button", { name: /^Groceries: \$400 left/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Gas: \$79\.55 left/ })).toBeVisible();
   await page.getByRole("tab", { name: /Income/ }).click();
-  await expect(page.getByText("$4,400").first()).toBeVisible(); // left to budget
+  await expect(page.getByTestId("available-card")).toContainText("$4,400"); // a transfer doesn't change Available
 
   await openTransaction(page, "Income");
   await page.getByRole("dialog").getByLabel("Amount").fill("2500");
   await page.getByRole("dialog").getByLabel("From").fill("Paycheck");
   await page.getByRole("button", { name: "Add income" }).click();
-  await expect(page.getByText("$2,500 received so far")).toBeVisible();
+  await expect(page.getByTestId("available-card")).toContainText("$6,900"); // income adds to Available
   await shot(page, "02-budget");
 });
 
@@ -707,7 +719,8 @@ test("onboarding: SimpleFIN first, its transactions wait for the end of setup", 
     // No onboarding banner on the budget page: starting the budget is the end of setup.
     await expect(page.getByText("bring in your history")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Finish without importing" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Start budget" }).click();
+    await page.getByRole("button", { name: "Make envelopes" }).click();
+    await page.getByRole("button", { name: "Start the month empty" }).click();
     const ask = page.getByRole("dialog", { name: "Start from the 1st?" });
     await expect(ask).toBeVisible();
     await shot(page, "20-start-from-the-1st");

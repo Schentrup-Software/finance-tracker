@@ -6,6 +6,7 @@
 #   - /api/sync/{collection} creates, then updates, by external_id
 #   - API tokens act as their member until revoked, and can't mint sign-ins (members, email changes)
 #   - sign-ins are rate limited
+#   - fills put money in envelopes, keep Available's figures and can be undone
 #   - SimpleFIN connections pull accounts, balances and transactions (against testing/fixtures/simplefin-mock.cjs)
 set -euo pipefail
 
@@ -247,6 +248,25 @@ check "an imported month is marked imported" "$(j -H "$A" "$B/api/collections/bu
 check "another user can't import into my envelopes" "$(j -H "$OTHER" -X POST "$B/api/import/budgets" -d '{"months":[{"month":"2031-11","allocations":[{"envelope_external_id":"imp-xmas","amount":1}]}]}' | field '["status"]')" "400"
 check "another user doesn't see my balances" "$(j -H "$OTHER" "$B/api/finance/balances?month=2031-12" | field '["carried"]')" "{}"
 check "balances need a sign-in" "$(j "$B/api/finance/balances?month=2031-12" | field '["status"]')" "401"
+
+# Filling envelopes (Goodbudget style): fills change allocations and Available
+F="Authorization: $(token_for fill)"
+FGRO=$(j -H "$F" -X POST "$B/api/collections/envelopes/records" -d '{"name":"Groceries","default_amount":800}' | field '["id"]')
+FGAS=$(j -H "$F" -X POST "$B/api/collections/envelopes/records" -d '{"name":"Gas","rollover":true}' | field '["id"]')
+avail_row() { j -H "$F" "$B/api/finance/available" | python3 -c "import sys,json; r=[m for m in json.load(sys.stdin)['months'] if m['month']=='$1']; print(r[0]['$2'] if r else '')"; }
+FILL=$(j -H "$F" -X POST "$B/api/fills" -d "{\"month\":\"2032-03\",\"name\":\"March fill\",\"date\":\"2032-03-01\",\"source\":\"available\",\"adjust\":5000,\"lines\":[{\"envelope\":\"$FGRO\",\"mode\":\"add\",\"amount\":800,\"added\":800},{\"envelope\":\"$FGAS\",\"mode\":\"set\",\"amount\":200,\"added\":150}]}" | field '["id"]')
+check "a fill makes the month's budget" "$(j -H "$F" "$B/api/collections/budgets/records?filter=month='2032-03'" | field '["items"][0]["available_adjust"]')" "5000"
+check "and puts the money in" "$(avail_row 2032-03 assigned)" "950"
+check "a second fill adds to the envelope" "$(j -H "$F" -X POST "$B/api/fills" -d "{\"month\":\"2032-03\",\"date\":\"2032-03-15\",\"source\":\"income\",\"income\":{\"amount\":1000,\"payee\":\"Bonus\"},\"lines\":[{\"envelope\":\"$FGRO\",\"mode\":\"add\",\"amount\":100,\"added\":100}]}" | field '["total"]')" "100"
+check "new income is saved with it" "$(avail_row 2032-03 income)" "1000"
+check "allocations add up" "$(j -H "$F" "$B/api/collections/allocations/records?filter=envelope='$FGRO'" | field '["items"][0]["amount"]')" "900"
+check "undo takes a fill back out" "$(j -H "$F" -X POST "$B/api/fills/$FILL/undo" | field '["ok"]')" "True"
+check "leaving the other fill" "$(avail_row 2032-03 assigned)" "100"
+check "fills can't be written directly" "$(j -H "$F" -X POST "$B/api/collections/fills/records" -d '{"name":"x"}' | field '["status"]')" "403"
+check "another user can't fill my envelopes" "$(j -H "$OTHER" -X POST "$B/api/fills" -d "{\"month\":\"2032-03\",\"date\":\"2032-03-01\",\"lines\":[{\"envelope\":\"$FGRO\",\"mode\":\"add\",\"amount\":1,\"added\":1}]}" | field '["status"]')" "400"
+FILL2=$(j -H "$F" "$B/api/collections/fills/records" | field '["items"][0]["id"]')
+check "or see my fills" "$(j -H "$OTHER" "$B/api/collections/fills/records" | field '["totalItems"]')" "0"
+check "or undo them" "$(j -H "$OTHER" -X POST "$B/api/fills/$FILL2/undo" | field '["status"]')" "404"
 
 # Households: the head adds members, and everyone in the household shares the data
 ADDED=$(j -H "$A" -X POST "$B/api/household/members" -d "{\"email\":\"m-$RUN@smoke.test\",\"name\":\"Brie\",\"password\":\"password123\"}")
