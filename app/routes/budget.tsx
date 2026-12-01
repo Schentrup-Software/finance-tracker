@@ -23,7 +23,7 @@ import {
 } from "~/components/ui";
 import { GROUP_LABELS, STARTER_ENVELOPES, compareEnvelopes, isAnnual, reorder, sortUpdates, monthLeftShare, monthlyToGoal, summarize, type EnvelopeSummary } from "~/lib/budget";
 import { monthLabel, monthOf, nextMonth, shortDate, todayISO } from "~/lib/dates";
-import { availableNow, type AvailableMonth } from "~/lib/fill";
+import { availableNow, type Available, type AvailableMonth } from "~/lib/fill";
 import { money, parseMoney } from "~/lib/money";
 import { TAX_CATEGORY_EMOJI, TAX_CATEGORY_LABELS, taxRows, type TaxRow } from "~/lib/tax";
 
@@ -296,7 +296,7 @@ export default function BudgetPage() {
 // ---------- Starting a month ----------
 
 function StartMonth({ month, hasEnvelopes, available, onStarted, onFill, onEnvelopesMade, onImport }: {
-  month: string; hasEnvelopes: boolean; available: { amount: number; since: string | null };
+  month: string; hasEnvelopes: boolean; available: Available;
   onStarted: () => void; onFill: () => void; onEnvelopesMade: () => void; onImport: () => void;
 }) {
   const [starters, setStarters] = useState(true);
@@ -353,7 +353,7 @@ function StartMonth({ month, hasEnvelopes, available, onStarted, onFill, onEnvel
         Put the money you already have into each envelope: add your usual amount, a different one,
         or top an envelope up to its budget.
       </p>
-      {available.since && (
+      {available.counted && (
         <p className="mt-3 font-extrabold">
           <span className="num">{money(available.amount, { cents: true })}</span> is available to fill.
         </p>
@@ -374,21 +374,23 @@ function StartMonth({ month, hasEnvelopes, available, onStarted, onFill, onEnvel
 // ---------- Summary ----------
 
 function SummaryRow({ summary, available, onFill }: {
-  summary: ReturnType<typeof summarize>; available: { amount: number; since: string | null }; onFill: () => void;
+  summary: ReturnType<typeof summarize>; available: Available; onFill: () => void;
 }) {
   const a = available.amount;
-  const availColor: Color | "white" = !available.since ? "white" : a === 0 ? "mint" : a > 0 ? "butter" : "coral";
+  const availColor: Color | "white" = !available.counted ? "white" : a === 0 ? "mint" : a > 0 ? "butter" : "coral";
   const compare = summary.monthlyAssigned > 0;
 
   return (
     <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-3">
       <Card color={availColor} className="pop-in chunk-press p-6" style={{ ["--i" as any]: 0 }} onClick={onFill}
         role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onFill()} data-testid="available-card">
-        {available.since ? (
+        {available.counted ? (
           <Stat label={a < 0 ? "Over-filled" : "Available"} value={money(Math.abs(a))}
             hint={<>{a === 0 ? "Every dollar has a job! 🎉" : a > 0 ? "not in an envelope yet" : "more in envelopes than you have"} · Fill <Icon name="right" className="h-4 w-4 align-[-3px]" /></>} />
         ) : (
-          <Stat label="Available" value="—" hint={<>Tell the app what's in the bank on your first fill <Icon name="right" className="h-4 w-4 align-[-3px]" /></>} />
+          <Stat label="Available" value="—" hint={<>{available.since
+            ? "Tell the app what's in the bank so it can count what's left"
+            : "Tell the app what's in the bank on your first fill"} <Icon name="right" className="h-4 w-4 align-[-3px]" /></>} />
         )}
       </Card>
       <Card color="sky" className="pop-in p-6" style={{ ["--i" as any]: 1 }}>

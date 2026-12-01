@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  errorMessage, lastMonthAmounts, listEarners, loadAvailable, loadMonth, saveFill, type MonthData,
+  errorMessage, lastMonthAmounts, listAssets, listDebts, listEarners, loadAvailable, loadMonth, saveFill, type MonthData,
 } from "~/backend/api";
-import type { Color, Earner, Envelope, FillMode } from "~/backend/types";
+import type { Asset, Color, Debt, Earner, Envelope, FillMode } from "~/backend/types";
 import { ErrorNote, Icon, cx } from "~/components/ui";
 import { compareEnvelopes, isAnnual, summarize } from "~/lib/budget";
 import { monthLabel, monthOf, todayISO } from "~/lib/dates";
 import {
-  availableNow, budgetedAmount, fillAdds, fillShare, fillTarget, reviewFill, type AvailableMonth,
+  availableNow, bankAvailable, budgetedAmount, fillAdds, fillShare, fillTarget, reviewFill, type AvailableMonth,
 } from "~/lib/fill";
 import { money, parseMoney, round2 } from "~/lib/money";
 
@@ -70,6 +70,7 @@ export function FillEnvelopes({ month: startMonthKey, onDone, onCancel }: {
   const [last, setLast] = useState<Record<string, number>>({});
   const [rowsAvail, setRowsAvail] = useState<AvailableMonth[] | null>(null);
   const [earners, setEarners] = useState<Earner[]>([]);
+  const [accounts, setAccounts] = useState<{ assets: Asset[]; debts: Debt[] } | null>(null);
   const [lines, setLines] = useState<Record<string, Line>>({});
   const [fixing, setFixing] = useState(false);
   const [fixedAvailable, setFixedAvailable] = useState("");
@@ -79,13 +80,14 @@ export function FillEnvelopes({ month: startMonthKey, onDone, onCancel }: {
   useEffect(() => {
     let live = true;
     setData(null);
-    Promise.all([loadMonth(month), lastMonthAmounts(month), loadAvailable(), listEarners()])
-      .then(([d, l, a, e]) => {
+    Promise.all([loadMonth(month), lastMonthAmounts(month), loadAvailable(), listEarners(), listAssets(), listDebts()])
+      .then(([d, l, a, e, assets, debts]) => {
         if (!live) return;
         setData(d);
         setLast(l);
         setRowsAvail(a);
         setEarners(e.filter((x) => !x.archived));
+        setAccounts({ assets, debts });
       })
       .catch((err) => live && setError(errorMessage(err)));
     return () => { live = false; };
@@ -129,16 +131,23 @@ export function FillEnvelopes({ month: startMonthKey, onDone, onCancel }: {
     () => (rowsAvail ? availableNow(rowsAvail, monthOf(), month) : { amount: 0, since: null }),
     [rowsAvail, month],
   );
-  const firstFill = rowsAvail !== null && availableNow(rowsAvail, monthOf()).since === null;
+  // No bank figure yet (a first fill, or months filled before fills asked for one): ask for it.
+  const firstFill = rowsAvail !== null && !availableNow(rowsAvail, monthOf()).counted;
+  // What the accounts say: checking less card balances less what's already in envelopes.
+  const bank = useMemo(
+    () => (accounts && data ? bankAvailable(accounts.assets, accounts.debts, rows.map((r) => r.balance)) : null),
+    [accounts, data, rows],
+  );
   const editingAvailable = source === "available" && (fixing || firstFill);
   const available = source === "income"
     ? parseMoney(incomeAmount)
     : editingAvailable && fixedAvailable !== "" ? parseMoney(fixedAvailable) : counted.amount;
 
   useEffect(() => {
-    if (firstFill && fixedAvailable === "" && rowsAvail) setFixedAvailable(counted.amount.toFixed(2));
+    if (!firstFill || fixedAvailable !== "" || !rowsAvail || !accounts || !data) return;
+    setFixedAvailable((bank && bank.cash > 0 ? bank.available : counted.amount).toFixed(2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstFill, rowsAvail]);
+  }, [firstFill, rowsAvail, accounts, data]);
 
   const added = (r: Row) => {
     const l = lines[r.envelope.id];
@@ -172,13 +181,15 @@ export function FillEnvelopes({ month: startMonthKey, onDone, onCancel }: {
       .filter((l) => l.added !== 0);
     const adjust = source === "available" && editingAvailable && fixedAvailable !== ""
       ? round2(parseMoney(fixedAvailable) - counted.amount) : 0;
-    if (!filled.length && source !== "income" && !adjust) return setError("Put something in at least one envelope.");
+    const start = source === "available" && firstFill && fixedAvailable !== "";
+    if (!filled.length && source !== "income" && !adjust && !start) return setError("Put something in at least one envelope.");
     setBusy(true);
     setError(null);
     try {
       await saveFill({
         month, name: name.trim(), date, notes: notes.trim(), source, lines: filled,
         ...(adjust ? { adjust } : {}),
+        ...(start ? { start } : {}),
         ...(source === "income" ? { income: { amount: parseMoney(incomeAmount), payee: incomePayee.trim(), earner } } : {}),
       });
       onDone(month);
@@ -308,14 +319,31 @@ export function FillEnvelopes({ month: startMonthKey, onDone, onCancel }: {
               </div>
               {editingAvailable && (
                 <div className="tray p-3">
-                  <Labeled label={firstFill ? "How much is in the bank for your envelopes?" : "What's really available"}>
+                  <Labeled label={firstFill ? "How much money isn't in an envelope yet?" : "What's really available"}>
                     {(id) => <MoneyBox id={id} value={fixedAvailable} onChange={setFixedAvailable} allowNegative />}
                   </Labeled>
                   <p className="mt-1 text-xs font-semibold opacity-75">
                     {firstFill
-                      ? "Money in checking and savings that isn't in an envelope yet. From now on the app keeps track: income adds to it, fills take from it."
+                      ? "From now on the app keeps track: income adds to it, fills take from it."
                       : `The app worked out ${money(counted.amount, { cents: true })}. Saving keeps your figure.`}
                   </p>
+                  {bank && bank.cash > 0 && (
+                    <div className="mt-3 text-xs font-bold" data-testid="bank-figure">
+                      <div className="opacity-75">From your accounts:</div>
+                      <dl className="mt-1 space-y-0.5">
+                        <BankLine label="Checking and cash" value={bank.cash} />
+                        {bank.cards > 0 && <BankLine label="Owed on credit cards" value={-bank.cards} />}
+                        <BankLine label="Already in envelopes" value={-bank.inEnvelopes} />
+                        <BankLine label="Not in an envelope" value={bank.available} strong />
+                      </dl>
+                      {round2(parseMoney(fixedAvailable)) !== bank.available && (
+                        <button type="button" className="mt-1 underline opacity-80 hover:opacity-100"
+                          onClick={() => setFixedAvailable(bank.available.toFixed(2))}>
+                          Use {money(bank.available, { cents: true })}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               <div className="flex items-baseline justify-between gap-3">
@@ -515,5 +543,15 @@ function FillRow({ r, line, added, onLine }: {
         </div>
       )}
     </li>
+  );
+}
+
+/** One line of the bank figure: a label and a signed amount. */
+function BankLine({ label, value, strong }: { label: string; value: number; strong?: boolean }) {
+  return (
+    <div className={cx("flex items-baseline justify-between gap-3", strong && "border-t border-[rgba(106,93,123,.2)] pt-0.5 font-black")}>
+      <dt>{label}</dt>
+      <dd className="num">{value < 0 ? "−" : ""}{money(Math.abs(value), { cents: true })}</dd>
+    </div>
   );
 }

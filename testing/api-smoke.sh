@@ -256,6 +256,9 @@ FGAS=$(j -H "$F" -X POST "$B/api/collections/envelopes/records" -d '{"name":"Gas
 avail_row() { j -H "$F" "$B/api/finance/available" | python3 -c "import sys,json; r=[m for m in json.load(sys.stdin)['months'] if m['month']=='$1']; print(r[0]['$2'] if r else '')"; }
 FILL=$(j -H "$F" -X POST "$B/api/fills" -d "{\"month\":\"2032-03\",\"name\":\"March fill\",\"date\":\"2032-03-01\",\"source\":\"available\",\"adjust\":5000,\"lines\":[{\"envelope\":\"$FGRO\",\"mode\":\"add\",\"amount\":800,\"added\":800},{\"envelope\":\"$FGAS\",\"mode\":\"set\",\"amount\":200,\"added\":150}]}" | field '["id"]')
 check "a fill makes the month's budget" "$(j -H "$F" "$B/api/collections/budgets/records?filter=month='2032-03'" | field '["items"][0]["available_adjust"]')" "5000"
+check "Available isn't marked as counted from the bank without start" "$(avail_row 2032-03 start)" "False"
+check "a fill can give just the bank figure" "$(j -H "$F" -X POST "$B/api/fills" -d '{"month":"2032-04","date":"2032-04-01","source":"available","start":true,"lines":[]}' | field '["total"]')" "0"
+check "which marks where Available is counted from" "$(avail_row 2032-04 start)" "True"
 check "and puts the money in" "$(avail_row 2032-03 assigned)" "950"
 check "a second fill adds to the envelope" "$(j -H "$F" -X POST "$B/api/fills" -d "{\"month\":\"2032-03\",\"date\":\"2032-03-15\",\"source\":\"income\",\"income\":{\"amount\":1000,\"payee\":\"Bonus\"},\"lines\":[{\"envelope\":\"$FGRO\",\"mode\":\"add\",\"amount\":100,\"added\":100}]}" | field '["total"]')" "100"
 check "new income is saved with it" "$(avail_row 2032-03 income)" "1000"

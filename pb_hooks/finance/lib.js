@@ -1087,17 +1087,18 @@ function envelopeBalances(app, ownerId, month) {
  * envelopes (allocations), spending with no envelope, what a monthly envelope that doesn't roll
  * over had left (it goes back to Available when the month ends) and corrections made by hand.
  * app/lib/fill.ts adds these up; imported months are marked so it can start after them.
- *   [{ month, budget, imported, adjust, assigned, income, unassigned_spent, lapsed }]
+ *   [{ month, budget, imported, start, adjust, assigned, income, unassigned_spent, lapsed }]
  */
 function availableMonths(app, ownerId) {
   const rows = {};
   const row = (month) => rows[month] || (rows[month] = {
-    month: month, budget: false, imported: false, adjust: 0, assigned: 0, income: 0, unassigned_spent: 0, lapsed: 0,
+    month: month, budget: false, imported: false, start: false, adjust: 0, assigned: 0, income: 0, unassigned_spent: 0, lapsed: 0,
   });
 
-  const budgets = arrayOf(new DynamicModel({ month: "", imported: false, adjust: -0, assigned: -0 }));
+  const budgets = arrayOf(new DynamicModel({ month: "", imported: false, start: false, adjust: -0, assigned: -0 }));
   app.db().newQuery(
-    "SELECT b.month AS month, b.imported AS imported, COALESCE(b.available_adjust, 0) AS adjust, " +
+    "SELECT b.month AS month, b.imported AS imported, COALESCE(b.available_start, FALSE) AS start, " +
+    "COALESCE(b.available_adjust, 0) AS adjust, " +
     "COALESCE((SELECT SUM(a.amount) FROM allocations a WHERE a.budget = b.id), 0) AS assigned " +
     "FROM budgets b WHERE b.owner = {:o}",
   ).bind({ o: ownerId }).all(budgets);
@@ -1105,6 +1106,7 @@ function availableMonths(app, ownerId) {
     const r = row(b.month);
     r.budget = true;
     r.imported = !!b.imported;
+    r.start = !!b.start;
     r.adjust = b.adjust;
     r.assigned = b.assigned;
   }
@@ -1141,7 +1143,7 @@ function availableMonths(app, ownerId) {
   return Object.keys(rows).sort().map((m) => {
     const r = rows[m];
     return {
-      month: r.month, budget: r.budget, imported: r.imported, adjust: r2(r.adjust), assigned: r2(r.assigned), income: r2(r.income),
+      month: r.month, budget: r.budget, imported: r.imported, start: r.start, adjust: r2(r.adjust), assigned: r2(r.assigned), income: r2(r.income),
       unassigned_spent: r2(r.unassigned_spent), lapsed: r2(r.lapsed),
     };
   });
@@ -1167,9 +1169,10 @@ function fillJSON(rec) {
  * Saves a fill: puts each line's `added` into the envelope for the month (making the month's
  * budget if there isn't one), saves the new income first when the fill is from new income, and
  * applies a correction to Available. One transaction: it all saves or none of it does.
+ * `start: true` marks the month as where Available was counted from the bank.
  *
  *   { month, name, date, notes, source: "available" | "income",
- *     income?: { amount, payee, earner }, adjust?: number,
+ *     income?: { amount, payee, earner }, adjust?: number, start?: boolean,
  *     lines: [{ envelope, mode: "add" | "set", amount, added }] }
  */
 function saveFill(app, ownerId, body) {
@@ -1203,7 +1206,8 @@ function saveFill(app, ownerId, body) {
     if (!(amount > 0)) throw badRequest("Enter the new income's amount.");
     income = { amount: amount, payee: String(i.payee || "").slice(0, 200), earner: String(i.earner || "") };
   }
-  if (!used.length && !income && !adjust) throw badRequest("Put something in at least one envelope.");
+  const start = body.start === true;
+  if (!used.length && !income && !adjust && !start) throw badRequest("Put something in at least one envelope.");
 
   let saved = null;
   app.runInTransaction((tx) => {
@@ -1218,6 +1222,7 @@ function saveFill(app, ownerId, body) {
       budget.set("planned_income", 0);
     }
     if (adjust) budget.set("available_adjust", Math.round((budget.getFloat("available_adjust") + adjust) * 100) / 100);
+    if (start) budget.set("available_start", true);
     tx.save(budget);
 
     let txId = "";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Allocation, Envelope, Transaction } from "~/backend/types";
 import { compareEnvelopes, monthLeftShare, monthlyToGoal, reorder, sortUpdates, summarize, transferAllocations } from "~/lib/budget";
-import { interestLeft, paidShare, payoffMonths } from "~/lib/debts";
+import { interestLeft, isPaidMonthly, paidShare, payoffMonths } from "~/lib/debts";
 import { equity, netWorth, groupFor } from "~/lib/assets";
 import { nextMonth, monthRange } from "~/lib/dates";
 import { parseMoney } from "~/lib/money";
@@ -88,6 +88,14 @@ describe("cash envelope budget", () => {
   it("hides archived envelopes with no activity", () => {
     const s = summarize([env("old", { archived: true })], [], [], {}, 0);
     expect(s.envelopes).toHaveLength(0);
+  });
+});
+
+describe("credit cards paid in full", () => {
+  it("treats a card with no monthly payment as paid in full each month, not a loan", () => {
+    expect(isPaidMonthly({ type: "credit_card", minimum_payment: 0 })).toBe(true);
+    expect(isPaidMonthly({ type: "credit_card", minimum_payment: 150 })).toBe(false);
+    expect(isPaidMonthly({ type: "auto", minimum_payment: 0 })).toBe(false);
   });
 });
 
