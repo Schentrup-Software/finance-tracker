@@ -10,6 +10,7 @@
 // pending coffee under a new id with a tip added ($5.00 becomes $6.25), as many banks do.
 // POST /slow?seconds=N makes /accounts wait N seconds before answering (0 turns it off), like a
 // Bridge stuck on a slow bank; start PocketBase with SIMPLEFIN_TIMEOUT_SECONDS=5 to see the timeout.
+// POST /drop?id=X takes account X off; POST /readd?id=X sends it back as X-2.
 
 const http = require("node:http");
 
@@ -20,6 +21,10 @@ const claimed = new Set();
 const requests = [];
 let settled = false;
 let slowSeconds = 0;
+// Accounts taken off the Bridge (POST /drop?id=ACT-VISA), and ones added back under a new id
+// (POST /readd?id=ACT-VISA sends it again as ACT-VISA-2, as the Bridge does when a bank is linked again).
+const dropped = new Set();
+const readded = new Set();
 
 const DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -82,6 +87,8 @@ http.createServer((req, res) => {
     if (req.headers.authorization !== want) return send(res, 403, "Forbidden", "text/plain");
     requests.push(Object.fromEntries(url.searchParams));
     const body = accounts();
+    const again = body.accounts.filter((a) => readded.has(a.id)).map((a) => ({ ...a, id: a.id + "-2" }));
+    body.accounts = body.accounts.filter((a) => !dropped.has(a.id)).concat(again);
     if (url.searchParams.get("balances-only") === "1") for (const a of body.accounts) delete a.transactions;
     if (url.searchParams.get("pending") !== "1") {
       for (const a of body.accounts) if (a.transactions) a.transactions = a.transactions.filter((t) => !t.pending);
@@ -92,6 +99,10 @@ http.createServer((req, res) => {
   if (req.method === "POST" && url.pathname === "/slow") {
     slowSeconds = Math.max(0, Number(url.searchParams.get("seconds")) || 0);
     return send(res, 200, { seconds: slowSeconds });
+  }
+  if (req.method === "POST" && (url.pathname === "/drop" || url.pathname === "/readd")) {
+    (url.pathname === "/drop" ? dropped : readded).add(url.searchParams.get("id"));
+    return send(res, 200, { ok: true });
   }
   if (url.pathname === "/requests") return send(res, 200, requests);
   if (req.method === "POST" && url.pathname === "/settle") {

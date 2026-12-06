@@ -1873,7 +1873,7 @@ function pullSimplefin(app, conn) {
     const body = fetchSimplefin(conn.getString("access_url"), query);
     const warnings = s.answerErrors(body);
     const found = s.readAccounts(body, nowSec);
-    const result = { accounts: found.length, transactions: 0, payments: 0, settled: 0, warnings: warnings };
+    const result = { accounts: found.length, transactions: 0, payments: 0, settled: 0, removed: 0, warnings: warnings };
 
     app.runInTransaction((txApp) => {
       const accountsCol = txApp.findCollectionByNameOrId("simplefin_accounts");
@@ -1898,6 +1898,17 @@ function pullSimplefin(app, conn) {
         if (a.org && orgs.indexOf(a.org) === -1) orgs.push(a.org);
       }
       if (orgs.length) conn.set("label", orgs.join(", ").slice(0, 300));
+
+      // Accounts taken off the Bridge leave the list. The asset or debt each one filled stays, with
+      // everything brought in, and can be filled by another SimpleFIN account. Holds still pending
+      // on them go too: the bank won't say what became of them now.
+      const saved = txApp.findRecordsByFilter("simplefin_accounts", "connection = {:c}", "", 0, 0, { c: conn.id });
+      const gone = s.droppedAccounts(saved.map((r) => r.getString("sfin_id")), found, warnings);
+      if (gone.length) {
+        for (const r of savedPending(txApp, owner, gone)) txApp.delete(r);
+        for (const r of saved) if (gone.indexOf(r.getString("sfin_id")) !== -1) txApp.delete(r);
+      }
+      result.removed = gone.length;
 
       // Transactions, for accounts used for spending.
       const debtTypes = {};

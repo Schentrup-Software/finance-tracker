@@ -409,6 +409,17 @@ function pendingDropped(date, today) {
   return (epochOfDay(today) - epochOfDay(date)) / DAY > PENDING_GRACE_DAYS;
 }
 
+/**
+ * The saved accounts (by SimpleFIN id) that the Bridge no longer reports, so their rows go from the
+ * Bank accounts page. Nothing is dropped when the answer had errors (a bank that failed to answer
+ * can leave its accounts out) or listed no accounts at all.
+ */
+function droppedAccounts(savedIds, found, warnings) {
+  if ((warnings && warnings.length) || !found || !found.length) return [];
+  const live = new Set(found.map((a) => String(a.id)));
+  return savedIds.filter((id) => !live.has(String(id)));
+}
+
 /** Whether a payee is a paycheck from this employer ("ACME CORP PAYROLL" and "Acme Corp"). */
 function fromEmployer(payee, employer) {
   const norm = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
@@ -423,5 +434,5 @@ module.exports = {
   decodeBase64, encodeBase64, claimUrlFromToken, splitAccessUrl, checkAccessUrl,
   dayOf, epochOfDay, daysApart, windowStart, isDue, pickMinute, parseMinute,
   looksLikeCardPayment, debtBalance, transactionExternalId, answerErrors, readAccounts, planPull, fromEmployer,
-  payeeWords, samePayee, matchPending, pendingDropped,
+  payeeWords, samePayee, matchPending, pendingDropped, droppedAccounts,
 };
