@@ -492,6 +492,20 @@ IACCT=$(curl -s -G -H "$I" "$B/api/collections/simplefin_accounts/records" --dat
 j -H "$I" -X PATCH "$B/api/collections/simplefin_accounts/records/$IACCT" -d "{\"use\":\"spending\",\"asset\":\"$ICHK\",\"sync_from\":\"$TODAY 12:00:00.000Z\"}" > /dev/null
 j -H "$I" -X POST "$B/api/simplefin/finish" -d "{\"from\":\"$MONTH_START\"}" > /dev/null
 check "an import's start day isn't moved back" "$(j -H "$I" "$B/api/collections/simplefin_accounts/records/$IACCT" | field '["sync_from"]')" "$TODAY 12:00:00.000Z"
+# An account taken off the Bridge leaves the list; what it filled stays and can be filled again.
+curl -s -X POST "$SF/drop?id=ACT-VISA" > /dev/null
+curl -s -X POST "$SF/drop?id=ACT-SAV" > /dev/null
+check "a pull takes accounts off the Bridge off the list" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | field '["removed"]')" "2"
+check "only the accounts still on the Bridge are listed" "$(j -H "$A" "$B/api/collections/simplefin_accounts/records?sort=name" | python3 -c 'import sys,json; print([a["name"] for a in json.load(sys.stdin)["items"]])')" "['Everyday Checking', 'Home Mortgage']"
+check "the card it filled stays, with its payment" "$(j -H "$A" "$B/api/collections/debt_payments/records?filter=(debt='$SVISA')" | field '["totalItems"]')" "1"
+check "and its transactions" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_debt='$SVISA')" | python3 -c 'import sys,json; print(json.load(sys.stdin)["totalItems"] > 0)')" "True"
+curl -s -X POST "$SF/readd?id=ACT-VISA" > /dev/null
+check "pulling again removes nothing more" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | field '["removed"]')" "0"
+SF_VISA2=$(sfacct 'Sunshine Visa')
+check "the card linked again is a new, unchosen account" "$(j -H "$A" "$B/api/collections/simplefin_accounts/records/$SF_VISA2" | python3 -c 'import sys,json; a=json.load(sys.stdin); print(a["sfin_id"], repr(a["use"]), repr(a["debt"]))')" "ACT-VISA-2 '' ''"
+j -H "$A" -X PATCH "$B/api/collections/debts/records/$SVISA" -d '{"balance":1}' > /dev/null
+check "it can fill the same card" "$(j -H "$A" -X PATCH "$B/api/collections/simplefin_accounts/records/$SF_VISA2" -d "{\"use\":\"spending\",\"debt\":\"$SVISA\",\"sync_from\":\"$TODAY 12:00:00.000Z\"}" | field '["debt"]')" "$SVISA"
+check "and its pull keeps the card current without bringing anything in twice" "$(j -H "$A" -X POST "$B/api/simplefin/$CONN/sync" | field '["transactions"]') $(j -H "$A" "$B/api/collections/debts/records/$SVISA" | field '["balance"]')" "0 612.4"
 check "disconnecting" "$(j -H "$A" -X DELETE "$B/api/simplefin/$CONN" | field '["ok"]')" "True"
 check "what it brought in stays" "$(j -H "$A" "$B/api/collections/transactions/records?filter=(account_asset='$CHK')" | field '["totalItems"]')" "3"
 check "its account list goes" "$(j -H "$A" "$B/api/collections/simplefin_accounts/records" | field '["totalItems"]')" "0"

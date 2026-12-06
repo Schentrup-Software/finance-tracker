@@ -419,7 +419,7 @@ n8n doesn't need to do anything for this; these endpoints are what the app uses.
 | `POST` | `/api/simplefin/skip` | | The household will enter accounts by hand: onboarding stops asking. Same answer as `GET` |
 | `POST` | `/api/simplefin/finish` | `{ "from"? }` | The end of onboarding: held connections start bringing in transactions, with a first pull now. `from` (`YYYY-MM-DD`) moves spending accounts that would start later back to that day, only when no history was imported. `→ { "transactions", "payments", "errors" }` |
 | `POST` | `/api/simplefin/connect` | `{ "setup_token", "sync_hour_utc", "hold"? }` | Claims the setup token (each works once), saves the connection and pulls its account list. `→ { "id", "pulled", "error" }`; `error` is set if that first pull failed |
-| `POST` | `/api/simplefin/{id}/sync` | | Pulls now. `→ { "accounts", "transactions", "payments", "settled", "warnings" }` (`settled`: pending transactions that posted) |
+| `POST` | `/api/simplefin/{id}/sync` | | Pulls now. `→ { "accounts", "transactions", "payments", "settled", "removed", "warnings" }` (`settled`: pending transactions that posted; `removed`: accounts no longer on the Bridge, taken off the list) |
 | `DELETE` | `/api/simplefin/{id}` | | Forgets the connection and its account list. Transactions, payments, assets and debts it made stay |
 
 Onboarding: step 1 connects SimpleFIN with `hold: true` and saves what each account is for, with
@@ -812,6 +812,11 @@ The access URL (with its login) is stored in a hidden field and never sent to th
 
 The server adds them and keeps `name`, `org`, `currency`, `balance`, `available_balance`,
 `balance_date` and `last_pulled` current; only `use`, `asset`, `debt` and `sync_from` can be changed.
+
+When a pull's answer no longer lists an account (it was taken off the Bridge), its row is deleted,
+along with its transactions still pending. The asset or debt it filled stays, with everything
+brought in, and can be chosen for another SimpleFIN account. A pull whose answer has errors, or
+lists no accounts, removes nothing.
 
 | Field | Type | |
 | --- | --- | --- |

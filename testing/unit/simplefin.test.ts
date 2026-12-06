@@ -369,3 +369,15 @@ describe("pending transactions that post", () => {
     expect(sf.pendingDropped("2026-11-24", "2026-11-28")).toBe(true);
   });
 });
+
+describe("accounts taken off the Bridge", () => {
+  const found = [{ id: "A" }, { id: "C" }];
+  it("drops saved accounts the answer no longer lists", () => {
+    expect(sf.droppedAccounts(["A", "B", "C"], found, [])).toEqual(["B"]);
+    expect(sf.droppedAccounts(["A", "C"], found, [])).toEqual([]);
+  });
+  it("drops nothing when the answer had errors or no accounts", () => {
+    expect(sf.droppedAccounts(["A", "B"], found, ["Chase needs attention"])).toEqual([]);
+    expect(sf.droppedAccounts(["A", "B"], [], [])).toEqual([]);
+  });
+});

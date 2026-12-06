@@ -703,6 +703,8 @@ export interface SimplefinPull {
   payments: number;
   /** Pending transactions saved earlier that the bank has now posted. */
   settled?: number;
+  /** Accounts the Bridge no longer reports, taken off the list. */
+  removed?: number;
   warnings: string[];
 }
 
